@@ -18,20 +18,23 @@ Two-tier design that deliberately avoided `torch` entirely:
 - The file's own comment stated the intent explicitly: *"torch / sentence-transformers are intentionally NOT imported anywhere. They are removed from requirements.txt to prevent accidental installation."*
 
 ### New
-Re-architected to **local-first, best-quality-first**, now three tiers:
+Re-architected to a **multi-tier embedding pipeline** with premium hosted NVIDIA API support, local ONNX int8 CPU acceleration, and per-batch TF-IDF fallback:
 
-- **Tier 0 (default):** local `sentence-transformers/all-MiniLM-L6-v2`, CPU-only, loaded once per process. Tries a **pre-quantized int8 ONNX export** first (`onnx/model_quint8_avx2.onnx`, via `optimum[onnxruntime]`), falling back to plain torch if the ONNX load fails for any reason.
+- **Tier 0 (Premium Hosted NVIDIA API):** Activated when `EMBEDDING_BACKEND=nvidia` is set and `NVIDIA_EMBED_API_KEYS` is present. Uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) targeting 1B-parameter embedding models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`).
+  - **Key Rotation**: Round-robins across comma-separated keys in `NVIDIA_EMBED_API_KEYS` to spread traffic across accounts and prevent 429 rate limit errors.
+  - **Model Fallback**: Automatically tries fallback models if an endpoint returns HTTP 429, 503, or 410 EOL.
+  - **Async Loop Safety ([`_run_coro_blocking`](backend/app/services/bulk_embedding.py#L90-L113))**: Executes async embedding calls on a dedicated thread-pool worker when invoked inside FastAPI's running event loop, eliminating nested loop crashes.
+- **Tier 1 (Default Local CPU):** Local `sentence-transformers/all-MiniLM-L6-v2`, CPU-only. Tries a **pre-quantized int8 ONNX export** first (`onnx/model_quint8_avx2.onnx`, via `optimum[onnxruntime]`), falling back to plain PyTorch if the ONNX load fails for any reason.
   - Benchmarked and documented in-line: *"~20-25% faster than plain torch on a 4000-review batch, same output shape/quality."*
   - AVX2 build chosen deliberately over AVX-512: *"AVX2 is present on effectively every x86_64 CPU made since ~2013... unlike AVX-512, which many modern consumer chips disable."*
   - `max_seq_length` capped to 128 tokens (`EMBEDDING_MAX_SEQ_LENGTH` env var): *"App store reviews are short... Capping this to 128 measurably cuts CPU encode time on large uploads (200k+ reviews)."*
-  - `torch.set_num_threads(os.cpu_count() or 4)` is now set explicitly, because left at its default it *"can silently sit at 1 thread depending on how the process was launched (e.g. under uvicorn --reload)"* — a real, silent performance bug that would otherwise make embedding single-threaded without any error or warning.
-  - Escape hatches for debugging/ops: `EMBEDDING_BACKEND=torch` skips the ONNX path; `EMBEDDING_BACKEND=hf_api` forces the old hosted-API tier.
-- **Tier 1 (now opt-in only):** HF Inference API — same model, hosted. Previously the *default* path whenever a key existed; now only used if `EMBEDDING_BACKEND=hf_api` is explicitly set.
-- **Tier 2 (fallback):** sklearn TF-IDF + SVD — now **fits fresh on every call** instead of reusing a cached singleton. This reverses the old caching behavior on purpose, because it was a **latent correctness bug**: *"the vocabulary must come from the upload being processed, not from whatever unrelated upload happened to run first on this server process."* Two different uploads sharing one process could previously have their TF-IDF vocabulary silently cross-contaminated.
-- `get_global_model()` is no longer a stub — it returns the actually-loaded local model.
+  - `torch.set_num_threads(os.cpu_count() or 4)` is set explicitly to prevent single-thread execution under Uvicorn.
+  - Escape hatches: `EMBEDDING_BACKEND=nvidia`, `EMBEDDING_BACKEND=torch`, `EMBEDDING_BACKEND=hf_api`.
+- **Tier 2 (Opt-in Hosted API):** HF Inference API — hosted `sentence-transformers/all-MiniLM-L6-v2` (`EMBEDDING_BACKEND=hf_api`).
+- **Tier 3 (Per-batch Fallback):** sklearn TF-IDF + SVD — **fits fresh on every call** instead of reusing a cached singleton to prevent cross-upload vocabulary contamination.
 
 ### Why this matters in practice
-This is the single biggest lever behind the "why does a 200k-row CSV take so long" performance work from earlier in the project: it removes a network round-trip per embedding batch (HF Inference API), replaces it with a faster-than-baseline local CPU path, and fixes a thread-count bug that could have silently left the embedder running on a single core.
+This gives Roast maximum flexibility: high-cohesion hosted vector embeddings via NVIDIA API when keys are configured, high-speed local CPU inference via ONNX int8 when offline, and guaranteed zero-crash fallback to TF-IDF.
 
 ---
 
@@ -889,12 +892,13 @@ The user added the DKIM/SPF/DMARC DNS records Resend's dashboard specified for `
 
 | Concern | Old | New |
 |---|---|---|
-| Embeddings | HF Inference API (network) by default | Local ONNX int8-quantized MiniLM by default |
-| Similarity search | Always exact FAISS flat index | Exact below 100k reviews, HNSW approximate above |
-| LLM provider | A4F → Groq cascading fallback, 9 models, 2 circuit breakers | One verified NVIDIA model, no circuit breakers |
-| RCA generation | Single LLM call, free-text markdown | 5-node LangGraph agent: retrieve → hypothesize → critique → finalize (schema-validated) |
-| RCA quality check | None | RAGAS Faithfulness + Answer Relevancy scoring |
-| Precedent / memory | None | Hybrid (dense + BM25 + reranked) vector store of resolved clusters |
+| Embeddings | HF Inference API (network) by default | Multi-tier: Tier-0 Hosted NVIDIA API (nemotron-3-embed-1b, key rotation) · Tier-1 Local ONNX int8 MiniLM (AVX2) · Tier-2 HF API · Tier-3 per-batch TF-IDF |
+| Similarity search | Always exact FAISS flat index | Exact below 100k reviews (`IndexFlatIP`), HNSW approximate above (`IndexHNSWFlat`) |
+| LLM provider | A4F → Groq cascading fallback, 9 models, 2 circuit breakers | Verified NVIDIA NIM (`nvidia/nemotron-3-super-120b-a12b`), rate-limited to 35 req/60s |
+| RCA generation | Single LLM call, free-text markdown | 5-node LangGraph agent: retrieve → hypothesize → critique → finalize (Instructor schema-validated) |
+| RCA quality check | None | RAGAS Faithfulness + Answer Relevancy scoring + plain-English score reasoning |
+| Precedent / memory | None | Hybrid (dense + BM25 + Cross-Encoder reranked) vector store of resolved clusters in Qdrant |
+| Data Platform | Monolithic execution, in-memory queue, Postgres row scans for analytics | Apache Kafka (durable ingest & DLQ) · Apache Airflow (subprocesses, per-stage retry, GCS Parquet staging) · Google BigQuery (columnar OLAP sink) · dbt marts |
 | Observability | None for LLM calls | Langfuse or local JSONL trace log, per-agent-step spans |
 | Shadow v2 comparison | Ran on every upload (doubles processing time) | Disabled by default, env-gated sampling |
 | DB credentials | Hardcoded fallback in source | Required env var, no fallback, fails loudly if missing |

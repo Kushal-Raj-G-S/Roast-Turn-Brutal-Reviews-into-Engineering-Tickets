@@ -26,11 +26,7 @@ python -m venv venv
 # Install dependencies
 pip install -r requirements.txt
 
-# Create .env file (if not exists)
-# Add these variables:
-# PROVIDER_3_API_KEY=your_deepseek_key
-# PROVIDER_5_API_KEY=your_together_ai_key
-
+# Create .env file (see Required Environment Variables below)
 # Start the backend server
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
@@ -50,12 +46,7 @@ cd frontend
 # Install dependencies (if node_modules missing)
 npm install
 
-# Create .env.local file (if not exists)
-# Add these variables:
-# NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
-# NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
-# SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
-
+# Create .env.local file (see Required Environment Variables below)
 # Start the frontend dev server
 npm run dev
 ```
@@ -79,32 +70,41 @@ cd frontend
 npm run dev
 ```
 
-### Both Together:
-**Terminal 1 (Backend):**
+### Docker Compose (Full Stack - Frontend + Backend):
 ```powershell
-cd backend; .\venv\Scripts\activate; uvicorn app.main:app --reload
-```
-
-**Terminal 2 (Frontend):**
-```powershell
-cd frontend; npm run dev
+docker compose up --build
 ```
 
 ---
 
 ## 🔑 Required Environment Variables
 
-### Backend (.env):
+### Backend (`backend/.env`):
 ```env
-PROVIDER_3_API_KEY=sk-xxx    # DeepSeek API key
-PROVIDER_5_API_KEY=sk-yyy    # Together AI API key
+# Database (Required)
+DATABASE_URL=postgresql://postgres.xxx:password@aws-0-region.pooler.supabase.com:6543/postgres
+
+# NVIDIA NIM LLM API (Required for Agentic RCA & Playground)
+NVIDIA_API_KEY=nvapi-xxx
+NVIDIA_MODEL=nvidia/nemotron-3-super-120b-a12b
+
+# Hosted NVIDIA Embeddings (Optional: Tier-0 Hosted Embeddings)
+EMBEDDING_BACKEND=nvidia                     # Default is ONNX int8 MiniLM
+NVIDIA_EMBED_API_KEYS=nvapi-key1,nvapi-key2  # Comma-separated for round-robin rotation
+NVIDIA_EMBED_DIMENSION=512
+
+# Notifications & Alerts (Optional)
+RESEND_API_KEY=re_xxx                        # Resend API key for transactional email & digest
+VAPID_PRIVATE_KEY=xxx                        # Browser push WebPush private key
+VAPID_PUBLIC_KEY=yyy                         # Browser push WebPush public key
 ```
 
-### Frontend (.env.local):
+### Frontend (`frontend/.env.local`):
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJxxx...
 SUPABASE_SERVICE_ROLE_KEY=eyJxxx...
+NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
 ---

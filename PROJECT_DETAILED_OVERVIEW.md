@@ -53,42 +53,49 @@ At a user level, the product does the following:
 
 ### AI / ML / Data
 
-- HuggingFace Inference API for embeddings when available
-- TF-IDF + SVD fallback for embeddings when HF is unavailable
-- NVIDIA NIM OpenAI-compatible endpoint for RCA generation
-- In-memory cosine clustering / nearest-neighbor style grouping
-- Drift monitoring and adversarial content checks
+- **Tier 0 (Hosted NVIDIA API)**: `NvidiaEmbeddingProvider` with key rotation (`NVIDIA_EMBED_API_KEYS`), model fallback (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`), and `_run_coro_blocking` thread-pool safety wrapper
+- **Tier 1 (Local ONNX int8)**: CPU-optimized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) with PyTorch fallback
+- **Tier 2 (HF Inference API)** & **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback
+- **NVIDIA NIM OpenAI-compatible API**: RCA generation, Instructor function-calling, and AI Debug Center Playground
+- **LangGraph 5-Node Agent**: Multi-step investigation, hybrid Qdrant + BM25 retrieval (RRF + Cross-Encoder reranking), self-critique, and RAGAS evaluation
+- **Scale-Adaptive FAISS Indexing**: `IndexFlatIP` (exact) below 100k reviews, `IndexHNSWFlat` above 100k reviews
+- **Drift Monitoring & Fix Verification**: Keyword + semantic cosine similarity regression detection ("Fix Didn't Hold")
 
-### Infrastructure
+### Infrastructure & Data Platform
 
-- Supabase for auth and PostgreSQL
-- Vercel-style frontend deployment patterns
-- Backend served with Uvicorn
-- Local CSV file uploads stored temporarily on disk
-- Shadow deployment artifacts written to a production shadow results folder
+- **Transactional Store (OLTP)**: PostgreSQL via Supabase
+- **Analytical Warehouse (OLAP)**: BigQuery streaming & batch load jobs (`BigQueryWarehouseSink`)
+- **Event Bus & Messaging**: Kafka durable queue (`KafkaMessageQueue`), dead-letter topics (`*.dlq`), and at-least-once `processed_events` inbox table
+- **Orchestration**: Airflow DAG (`roast_pipeline_dag.py`) with GCS Parquet stage handoffs
+- **Data Transformation**: dbt (`dbt/roast_dbt/`) with models partitioned by `issue_fingerprint`
+- **Deployed today**: backend as a container on **Heroku** (`backend/Dockerfile`, binds the injected `$PORT`), frontend on **Vercel**, Postgres + auth on **Supabase**. An earlier DigitalOcean App Platform deployment has been retired.
+- **Written and CI-validated, but never applied**: GKE manifests (`k8s/` — HPA, PDB, Workload Identity) and Terraform (`infra/terraform/` — BigQuery, GCS, IAM). No `terraform apply` has been run and the manifests still carry a `PROJECT_ID` placeholder, so this is not live infrastructure — see [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md#honest-remaining-gaps).
+- **Self-host path**: `docker-compose.yml` brings up backend + frontend as two containers against the same Supabase instance.
 
 ## Repository Shape
 
 ### Top-Level Areas
 
-- `backend/` - FastAPI backend, workers, services, models, migrations, shadow orchestration
-- `frontend/` - Next.js app and UI components
+- `backend/` - FastAPI backend, workers, services, models, migrations, shadow orchestration, Kafka/BigQuery/GCS infra
+- `airflow/` - Airflow DAGs (`roast_pipeline_dag.py`) for decoupled batch pipeline execution
+- `dbt/` - dbt models (`roast_dbt/`) for BigQuery analytics data marts
+- `infra/` - Terraform definitions for GCP BigQuery, GCS, IAM, Service Accounts
+- `k8s/` - Kubernetes GKE manifests, HPA, PDB, ConfigMaps
+- `frontend/` - Next.js 16 App Router UI and components
 - `dataset/` - training and adversarial CSVs
 - `extra/` - documentation, architecture notes, audits, migration guides, helper scripts
-- `chatgpt_reviews-200k.csv` - sample large dataset
 
 ### Backend Structure
 
-- `backend/app/main.py` - FastAPI entrypoint
-- `backend/app/api/` - bulk API wiring
+- `backend/app/main.py` - FastAPI entrypoint & router registration
+- `backend/app/api/` - upload, clusters, triage-queue, cross-platform matches, test-stub, playground APIs
 - `backend/app/routes/` - auth and plan routes
-- `backend/app/services/` - bulk processing, embeddings, LLM service, RCA pregeneration, cache
-- `backend/app/models/` - SQLModel models
-- `backend/app/core/` - config, plans, shadow deployment integration
-- `backend/app/workers/` - worker loop and resource tracking
-- `backend/src/` - newer DI-based architecture
-- `backend/migrations/` - SQL migrations
-- `backend/shadow_results_production/` - shadow deployment outputs
+- `backend/app/services/` - bulk processing, multi-tier embeddings (`bulk_embedding.py`), LLM service (`llm_service.py`), RCA pregeneration, notifications (`notifications.py`)
+- `backend/app/services/ai/` - LangGraph agent (`rca_agent.py`), Instructor schemas (`structured_rca.py`), Qdrant vector store (`vector_store.py`), RAGAS eval (`evaluation.py`), Playwright stubs (`repro_stub_generator.py`)
+- `backend/src/infrastructure/` - `providers.py` (`NvidiaEmbeddingProvider`), `messaging/` (`kafka_queue.py`, `consumers.py`), `warehouse/` (`bigquery_sink.py`, `gcs_staging.py`)
+- `backend/app/models/` - SQLModel models (`Upload`, `Cluster`, `Profile`, `UserMonthlyUsage`)
+- `backend/app/core/` - config, plans, shadow deployment, memory release
+- `backend/migrations/` - SQL schema migrations (`add_fix_verification_and_alerts.sql`, `create_processed_events.sql`)
 
 ### Frontend Structure
 
@@ -275,14 +282,22 @@ This is the primary user-facing upload and retrieval API.
 
 Important routes:
 
-- `POST /upload`
-- `GET /uploads`
-- `GET /uploads/{id}/progress`
-- `GET /uploads/{id}/clusters`
-- `GET /uploads/{id}/severity-explanations/{severity}`
-- `GET /clusters/{id}`
-- `GET /clusters/{id}/explain`
-- `GET /health/db`
+- `POST /upload` - Upload CSV and trigger background processing
+- `GET /uploads` - List user's uploads with status and metrics
+- `GET /uploads/{id}/progress` - Size-aware progress and stage tracker
+- `GET /uploads/{id}/clusters` - Filtered, clustered issue tickets
+- `GET /uploads/{id}/triage-queue` - 4-signal priority ranked queue ("Fix first")
+- `GET /uploads/{id}/cross-platform-matches` - Cross-platform candidate bug pairing (iOS <-> Android)
+- `GET /uploads/{id}/severity-explanations/{severity}` - AI category summaries
+- `GET /clusters/{id}` - Cluster details with `ai_metadata`, reviews, and keywords
+- `PATCH /clusters/{id}/status` - Update ticket status (`fresh_roast`, `resolved`, etc.)
+- `GET /clusters/{id}/explain` - On-demand LLM triage note
+- `POST /clusters/{id}/playground` - Interactive AI Debug Center playground
+- `POST /clusters/{id}/test-stub` - Auto-generated runnable Playwright test skeleton
+- `GET /settings/alerts` & `PUT /settings/alerts` - Configure Slack/Discord webhooks & notification flags
+- `POST /push/subscribe`, `POST /push/unsubscribe`, `GET /push/status` - WebPush browser notifications
+- `GET /account/sessions`, `GET /account/export`, `DELETE /account` - Active session tracking and GDPR privacy compliance
+- `GET /health/db` - PostgreSQL connection pool diagnostics
 
 ### Upload Processing Steps
 
@@ -351,148 +366,114 @@ Noise rules include:
 
 The code also preserves negative reviews even if they contain otherwise positive wording when negative keywords are present.
 
-#### 3. Embedding
+#### 3. Text Pre-Deduplication & Embedding
 
-The kept reviews are converted into semantic vectors through the embedding backend.
+The processor first normalizes text (`re.sub(r"\s+", " ", text.strip().lower())`) and extracts unique texts via `np.unique(..., return_inverse=True)`. Only unique reviews are embedded, and embeddings are re-expanded using inverse indices, eliminating redundant computation on repeated reviews.
 
-#### 4. Clustering
+The kept reviews are embedded using the multi-tier embedding backend:
+- **Tier 0 (Hosted NVIDIA API)**: `EMBEDDING_BACKEND=nvidia` uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) with 1B models (`nvidia/nemotron-3-embed-1b`), multi-key rotation (`NVIDIA_EMBED_API_KEYS`), and `_run_coro_blocking` thread-pool safety.
+- **Tier 1 (Local ONNX int8)**: Pre-quantized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) running on CPU with AVX2 acceleration and PyTorch fallback.
+- **Tier 2 (HF Inference API)**: Hosted MiniLM via HuggingFace API if `EMBEDDING_BACKEND=hf_api`.
+- **Tier 3 (Per-batch TF-IDF + SVD)**: Fitted fresh per-batch to guarantee zero vocabulary leakage between uploads.
 
-The embeddings are clustered in memory using nearest-neighbor style logic and cosine similarity thresholds.
+#### 4. Scale-Adaptive Clustering & Medoid Selection
 
-#### 5. Persistence
+- **Scale-Adaptive FAISS**: Uses `IndexFlatIP` (exact brute-force inner product) for uploads $\le 100,000$ reviews, automatically switching to `IndexHNSWFlat` (approximate nearest-neighbor, $M=32$, $efConstruction=40$, $efSearch=64$) above 100k reviews to prevent $O(n^2)$ search stalls.
+- **Medoid Representative Picking**: Identifies the medoid review (the review vector with highest cosine similarity to the cluster centroid) rather than an arbitrary first review, producing accurate titles and severity tags.
+- **Cluster Cohesion**: Computes mean cosine similarity between member review vectors and the normalized centroid.
+- **Issue Reference Axis**: Projects embeddings against pre-computed issue vs. praise seed centroids (`_issue_reference_centroids`) to measure issue-specificity and down-weight generic praise clusters.
+- **Severity & Star-Rating Signals**: Integrates star ratings as language-agnostic severity signals (reviews 4-5 stars treated differently from 1-3 stars).
 
-The resulting clusters are written to the database, along with metadata such as:
+#### 5. Persistence & Fix Verification
 
-- title
-- severity
-- review count
-- sample reviews
-- affected versions/devices
-- keywords
-- RCA fields
+Top priority clusters across each severity category (up to 5 per category) are persisted to the database. The background task then triggers:
+- **Fix Verification Loop**: Checks new clusters against user's previously resolved clusters using both token Jaccard overlap and local semantic cosine similarity (`_SEMANTIC_REGRESSION_THRESHOLD = 0.62`).
+- **Proactive Alerts**: Batches new critical clusters and regressions into a single notification dispatched across configured Slack/Discord webhooks, WebPush browser push, and Resend email.
 
 ### Why This Matters
 
-This pipeline is optimized for bulk processing and avoids per-review database writes, which keeps it fast enough for large CSV uploads.
+This pipeline is optimized for bulk processing: text pre-dedup, scale-adaptive FAISS, medoid selection, and in-memory clustering allow 100k+ reviews to be processed cleanly without per-review database overhead.
 
 ## Embedding Backend
 
 ### `backend/app/services/bulk_embedding.py`
 
-The embedding system has two tiers:
+The embedding system operates on a robust 4-tier hierarchy:
 
-#### Tier 1: HuggingFace Inference API
+#### Tier 0: Hosted NVIDIA API (`NvidiaEmbeddingProvider`)
+- Set `EMBEDDING_BACKEND=nvidia` and configure `NVIDIA_EMBED_API_KEYS`
+- Targets 1B parameter embedding models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`)
+- Multi-key round-robin rotation multiplies account rate-limit headroom
+- Handles model fallback on HTTP 429, 503, or 410 EOL
+- Runs asynchronously on a dedicated worker thread via `_run_coro_blocking` to prevent event-loop clashes in FastAPI
 
-If `HUGGINGFACE_API_KEY` is set, the service uses the HuggingFace hosted embedding endpoint for `sentence-transformers/all-MiniLM-L6-v2`.
+#### Tier 1: Local ONNX int8 (`all-MiniLM-L6-v2`)
+- Default CPU path using pre-quantized `onnx/model_quint8_avx2.onnx`
+- ~20–25% faster than plain PyTorch with AVX2 CPU acceleration
+- Capped to 128 tokens per review (`EMBEDDING_MAX_SEQ_LENGTH`)
+- Explicitly enforces CPU thread allocation (`torch.set_num_threads`)
 
-Benefits:
+#### Tier 2: HuggingFace Inference API
+- Opt-in hosted MiniLM inference when `EMBEDDING_BACKEND=hf_api` and `HUGGINGFACE_API_KEY` is provided
 
-- no local torch dependency
-- good embedding quality
-- consistent 384-dimensional vectors
+#### Tier 3: sklearn TF-IDF + TruncatedSVD Fallback
+- Memory-safe fallback fitted fresh per-batch
+- Guarantees zero vocabulary cross-contamination between different user uploads
 
-#### Tier 2: TF-IDF + SVD Fallback
+### Embedding Characteristics
 
-If HuggingFace is not available, the service falls back to:
-
-- TF-IDF vectorization
-- Truncated SVD
-- L2 normalization
-
-This keeps the app runnable even without external embedding APIs.
-
-### Embedding Behavior
-
-- batch processing is supported
-- failures fall back gracefully
-- the runtime avoids loading torch
-- embeddings are used for clustering, not just for AI debug features
+- Batch processing with configurable batch size and concurrency
+- Automatic fallback without failing the upload run
+- Embedding dimensions: 512 for NVIDIA Tier-0, 384 for MiniLM/TF-IDF tiers
+- Normalization and vector validation built-in
 
 ## LLM Service
 
 ### `backend/app/services/llm_service.py`
 
-The current AI text generation path uses NVIDIA NIM via an OpenAI-compatible endpoint.
+The AI text generation path routes through NVIDIA NIM via the official `openai` SDK's `AsyncOpenAI` client.
 
-Current behavior:
+Key capabilities:
+- **Verified Working Model**: Defaults to `nvidia/nemotron-3-super-120b-a12b` (`NVIDIA_MODEL`), chosen because it reliably supports Instructor native tool-calling/structured schemas and plain prompt generation without 410 EOL errors.
+- **Shared Sliding-Window Self-Throttling**: Enforces a strict 35 req/60s limit across the process singleton (`get_llm_service()`), keeping all concurrent calls safely under NVIDIA's 40 req/min account limit.
+- **Client-Side Timeout**: Strict 15-second timeout (`self.timeout = 15.0`) passed directly into `AsyncOpenAI`, preventing hung model IDs from blocking requests.
+- **Prompt Persona Instructions**: Supports 16+ model family persona styles (`persona_label`) for the AI Debug Center playground (DeepSeek reasoning, Mistral terse, Gemma hedged, OpenAI direct, etc.) without hitting uninvokable model IDs.
+- **Fallback Sentinel**: Promoted `FALLBACK_MESSAGE` constant so evaluators can distinguish model errors from legitimate answers.
 
-- reads `NVIDIA_API_KEY`
-- uses `https://integrate.api.nvidia.com/v1`
-- defaults to model `meta/llama-3.1-8b-instruct`
-- applies small retry logic
-- rate limits requests lightly
-- returns a safe fallback text if the model is unavailable
-
-This service is the single route for:
-
-- severity summaries
-- cluster RCA notes
-- other user-facing AI explanation prompts
-
-## AI Severity Summaries
+## Agentic Root Cause Analysis (RCA) & Pre-Generation
 
 ### `backend/app/services/explanation_pregenerate.py`
 
-This service pre-generates severity summaries and per-cluster RCAs after a successful bulk upload.
+This service coordinates post-upload AI enrichment for severity summaries and per-cluster RCAs.
 
-### Severity Summaries
+### Per-Cluster LangGraph RCA Agent ([`backend/app/services/ai/`](backend/app/services/ai/))
 
-For each upload, it can generate summaries for:
+For the top CRITICAL and HIGH clusters (up to 5 per upload), the service invokes a 5-node LangGraph agent ([`rca_agent.py`](backend/app/services/ai/rca_agent.py)):
+1. **`investigate`**: Gathers top sample reviews into an evidence block.
+2. **`retrieve_similar`**: Calls Qdrant embedded on-disk vector store + BM25 keyword search ([`vector_store.py`](backend/app/services/ai/vector_store.py)) using Reciprocal Rank Fusion (RRF, $k=60$) and Cross-Encoder reranking (`ms-marco-MiniLM-L-6-v2`) to retrieve precedent from resolved clusters.
+3. **`hypothesize`**: Drafts a root-cause hypothesis, checking for regressions.
+4. **`critique`**: Second adversarial LLM pass evaluating draft against actual evidence.
+5. **`finalize`**: Uses Instructor in function-calling mode ([`structured_rca.py`](backend/app/services/ai/structured_rca.py)) to output a schema-validated `StructuredRCA` (likelihood, scope, affected surfaces, reproduction steps, diagnostic checklist, suggested fix, prevention notes, confidence).
 
-- critical
-- high
-- medium
-- low
+### Automated RAGAS Quality Scoring ([`evaluation.py`](backend/app/services/ai/evaluation.py))
+- Scores final hypothesis for **Faithfulness** and **Answer Relevancy** against actual review text using `ragas.llms.InstructorLLM` and local MiniLM embeddings.
+- Calls `_generate_score_reasoning` to explain in plain English why the score was assigned.
+- Persists structured scores, similar issues, and agent steps to `Cluster.ai_metadata`.
+- Upserts the finalized cluster into the Qdrant vector store as future precedent.
+- Single-shot prompt/generate fallback is preserved if the agent pipeline fails.
 
-The prompts are structured to produce:
-
-- overview
-- top issues
-- common thread
-- action required
-
-These summaries are stored in the database and cached in memory.
-
-### Per-Cluster RCA
-
-For critical and high clusters, the service generates a structured RCA with sections like:
-
-- root cause hypothesis
-- affected surface area
-- reproduction steps
-- diagnostic checklist
-- recommended fix
-- prevention
-- notes
-
-It uses the LLM service, persists the result back to the cluster record, and marks the cluster as analyzed.
-
-## Shadow Deployment and Validation
+## Shadow Deployment & Fix Verification
 
 ### `backend/app/core/shadow_deployment.py`
 
-This is the production safety layer.
-
-Its responsibilities:
-
-- runs shadow deployment on each upload
-- compares pipeline outputs
-- copies clusters from shadow/auxiliary output into the user-facing upload record
-- runs regression detection against prior resolved issues
-- deletes raw CSV after processing
-- triggers AI pre-generation for severities and RCAs
-
-### Regression Detection
-
-Regression detection compares new cluster titles with previously resolved clusters for the same user.
-
-If the similarity crosses a threshold, the cluster is marked as a regression of a previous issue.
-
-This powers the “fix verification loop” behavior.
-
-### Shadow Output
-
-Shadow deployment writes comparison artifacts to the production shadow results directory.
+Production safety and verification layer:
+- **Env-Gated Comparison**: Runs v1 as source of truth; v2 comparison run is gated via `SHADOW_V2_ENABLED` (default: false) and `SHADOW_V2_SAMPLE_RATE` to save processing time on verified workloads.
+- **Fix Verification Loop**: Compares new cluster titles against all previously resolved clusters for that user using:
+  - Token-level Jaccard word overlap ($\ge 0.40$)
+  - Sentence embedding cosine similarity ($\ge 0.62$, catching paraphrases like *"App crashes on login"* vs *"App freezes when signing in"*)
+  - Records `regression_detected`, `regression_confidence`, `regression_match_method`, and `regression_resolved_at`.
+- **Proactive Multi-Channel Alerting**: Dispatches batched notifications across Slack/Discord webhooks, WebPush browser push, and Resend email for new CRITICAL clusters or failed fixes.
+- **Processing Time Tracking**: Records `processing_time_seconds` for display in the analytics dashboard.
 
 ## Drift Monitoring
 

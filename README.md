@@ -24,13 +24,17 @@
   - **Size-aware processing screen** — a 5-stage tracker (filter → embed → cluster → severity → AI RCA) paced by the file's own real review count, not a generic spinner, plus rotating pipeline facts so a multi-minute job on a large file doesn't feel stuck
   - Supports up to **100,000 reviews per file** on paid plans (tested up to 900k+ raw rows)
 
-  ### 🤖 AI Analysis Pipeline
+  ### 🤖 AI Analysis Pipeline & Multi-Tier Embeddings
   - **Text dedup before embedding** — exact + normalized (case/whitespace-insensitive) duplicate reviews are embedded once and re-expanded, cutting redundant embedding work on large uploads
+  - **Multi-tier embedding hierarchy**:
+    - **Tier 0 (Hosted NVIDIA API)** — `EMBEDDING_BACKEND=nvidia` uses NVIDIA's hosted 1B-param models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`) via `NvidiaEmbeddingProvider` with multi-key round-robin rotation (`NVIDIA_EMBED_API_KEYS`), model fallback on HTTP 429/410, and async thread-pool loop safety.
+    - **Tier 1 (Local ONNX int8)** — Default CPU path using pre-quantized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) with PyTorch fallback.
+    - **Tier 2 (HF Inference API)** — Opt-in hosted MiniLM inference (`EMBEDDING_BACKEND=hf_api`).
+    - **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback ensuring zero multi-process vocabulary contamination.
   - **Noise filtering** — strips generic praise ("great app!"), reviews under 25 chars, and spam patterns before analysis
-  - **Semantic clustering** — groups reviews by what's actually broken using local `all-MiniLM-L6-v2` embeddings (384-dim vectors, cosine similarity), run through an **ONNX int8-quantized** model for faster CPU inference
   - **Scale-adaptive indexing** — FAISS `IndexFlatIP` (exact) for smaller uploads, automatically switches to `IndexHNSWFlat` (approximate nearest-neighbor) above 100k reviews so very large uploads don't stall on O(n²) similarity search
   - **Severity scoring** — every cluster gets automatically classified as `CRITICAL / HIGH / MEDIUM / LOW`
-  - **Fix verification loop** — the thing most tools don't do: when a cluster you marked `resolved` resurfaces in a later upload, Roast flags it as **"fix didn't hold."** Matches on both keyword overlap *and* semantic similarity, so a bug reported in completely different words still gets caught — "App crashes on login" vs "App freezes when signing in" scores 0.00 on keyword overlap but **0.71 semantically**. Each flag carries a confidence % and which signal caught it
+  - **Fix verification loop** — when a cluster you marked `resolved` resurfaces in a later upload, Roast flags it as **"fix didn't hold."** Matches on both keyword overlap *and* semantic similarity (e.g., "App crashes on login" vs "App freezes when signing in" scores 0.00 on keyword overlap but **0.71 semantically**). Each flag carries a confidence % and which signal caught it
   - **Velocity spike detection** — alerts when a cluster grows 1.5σ above baseline with ≥ 15 reviews in the window
   - **Adversarial detection** — identifies coordinated spam campaigns, duplicate bot reviews, and template injection attacks
 
@@ -126,15 +130,17 @@
   | Layer | Tech |
   |---|---|
   | Backend | FastAPI · Python 3.13 · SQLModel · SQLAlchemy |
-  | Embeddings | Local `sentence-transformers/all-MiniLM-L6-v2` (ONNX int8-quantized, CPU) — HF Inference API and TF-IDF+SVD as fallback tiers |
+  | Embeddings | **Tier 0:** Hosted NVIDIA API (`nvidia/nemotron-3-embed-1b`, multi-key rotation) · **Tier 1:** Local ONNX int8 `all-MiniLM-L6-v2` · **Tier 2:** HuggingFace API · **Tier 3:** sklearn TF-IDF + SVD |
   | Agentic RCA | LangGraph (multi-step agent) · Instructor (schema-validated structured output) · RAGAS (Faithfulness / Answer Relevancy scoring) |
   | Retrieval / Memory | Qdrant (embedded, on-disk vector store) + BM25, fused with Reciprocal Rank Fusion, cross-encoder reranked |
   | Observability | Langfuse (optional) with local JSONL trace-log fallback |
-  | LLM | NVIDIA NIM (`meta/llama-3.1-8b-instruct`) via the OpenAI-compatible SDK |
+  | LLM | NVIDIA NIM (`nvidia/nemotron-3-super-120b-a12b`) via OpenAI-compatible SDK with sliding-window self-throttling |
+  | Data Platform | Apache Kafka (ingest event bus & DLQ) · Apache Airflow (subprocesses, per-stage retries, GCS Parquet staging) · Google BigQuery (columnar OLAP sink) · dbt (issue_clusters_summary & regression marts) |
+  | Notifications | Resend (transactional email & Monday weekly digest) · WebPush / VAPID (browser push) · Slack & Discord incoming webhooks |
   | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS · Framer Motion |
-  | Database | PostgreSQL (Supabase) |
-  | Auth | Supabase Auth (email / Google / GitHub OAuth) |
-  | Infra | DigitalOcean (backend) · Vercel (frontend) · Supabase (DB + auth) |
+  | Database | PostgreSQL (Supabase) with connection pool diagnostic monitoring (`/health/db`) |
+  | Auth & Security | Supabase Auth (email / Google / GitHub OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
+  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
 
   ---
 
@@ -170,10 +176,25 @@
   GET    /uploads                                   List uploads (paginated)
   GET    /uploads/{id}/progress                     Live processing status + metrics
   GET    /uploads/{id}/clusters                     All clusters for an upload
+  GET    /uploads/{id}/triage-queue                 Confidence-weighted 4-signal triage queue
+  GET    /uploads/{id}/cross-platform-matches       Cross-platform candidate bug pairing (iOS <-> Android)
   GET    /uploads/{id}/severity-explanations/{sev}  AI category summary (poll while pending)
   GET    /clusters/{id}                             Full cluster detail (RCA, ai_metadata, reviews, keywords)
+  PATCH  /clusters/{id}/status                      Update ticket status (fresh_roast, resolved, etc.)
   GET    /clusters/{id}/explain                     On-demand triage note (LLM, max 25 reviews)
   POST   /clusters/{id}/playground                  Ad-hoc prompt/persona/temperature experiment (Debug Center)
+  POST   /clusters/{id}/test-stub                   Generate runnable Playwright repro test skeleton
+  GET    /settings/alerts                           Get Slack/Discord webhook and alert flags
+  PUT    /settings/alerts                           Update alert settings (webhook URL, email/push toggles)
+  POST   /settings/alerts/test                      Send test Slack/Discord webhook ping
+  POST   /settings/alerts/test-email                Send test email alert via Resend
+  POST   /push/subscribe                            Register browser WebPush VAPID subscription
+  POST   /push/unsubscribe                          Unregister browser WebPush subscription
+  GET    /push/status                               Check browser push subscription status
+  POST   /push/test                                 Send test browser push notification
+  GET    /account/sessions                          List active device/browser sessions
+  GET    /account/export                            Export user profile and uploaded data (GDPR)
+  DELETE /account                                   Permanently delete user account and cascading data
   GET    /user/plan                                 Current plan + usage + limits + reset date
   POST   /user/plan                                 Update plan
   POST   /auth/signup                               Create account
@@ -223,35 +244,58 @@
 
   **Optional environment variables:**
   ```
-  NVIDIA_MODEL          Override the NVIDIA NIM model (default: nvidia/nemotron-3-super-120b-a12b —
-                        chosen because it's one of the few models on the free-tier catalog that
-                        supports both plain generation AND Instructor structured/tool-calling
-                        output, which RCA generation requires). If NVIDIA deprecates this one too,
-                        list your account's invokable models with a GET to
-                        {NVIDIA_API_URL}/models, then verify a candidate actually supports
-                        structured output before switching — several models that answer plain
-                        prompts fine return a tool-call format Instructor can't parse.
-  HUGGINGFACE_API_KEY  Only used if EMBEDDING_BACKEND=hf_api is explicitly set
-                        (local ONNX embedding is the default, no key needed)
-  EMBEDDING_BACKEND    torch | hf_api — override the default local ONNX embedding path
-  SHADOW_V2_ENABLED    true to always run the v2 comparison pipeline (default: false)
+  EMBEDDING_BACKEND      nvidia | torch | hf_api — default is local ONNX int8 MiniLM. Set to 'nvidia' for Tier-0 hosted embeddings.
+  NVIDIA_EMBED_API_KEYS  Comma-separated API keys for Tier-0 NVIDIA hosted embeddings (enables round-robin key rotation)
+  NVIDIA_EMBED_DIMENSION Dimension for NVIDIA hosted embeddings (default: 512)
+  NVIDIA_EMBED_MODELS    Models for NVIDIA hosted embeddings (default: nvidia/nemotron-3-embed-1b,nvidia/llama-nemotron-embed-vl-1b-v2)
+  NVIDIA_MODEL          Override the NVIDIA NIM LLM model (default: nvidia/nemotron-3-super-120b-a12b — chosen for Instructor tool-calling compat)
+  HUGGINGFACE_API_KEY    Only used if EMBEDDING_BACKEND=hf_api is explicitly set
+  SHADOW_V2_ENABLED      true to always run the v2 comparison pipeline (default: false)
   SHADOW_V2_SAMPLE_RATE  e.g. 0.1 to sample v2 on 1-in-10 uploads instead of all/none
-  LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY  Enable Langfuse tracing for the RCA agent
-                        (falls back to a local JSONL trace log if unset)
+  LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY  Enable Langfuse tracing for the RCA agent (falls back to local JSONL trace log)
+  EVENT_BUS_BACKEND      kafka | memory — default 'memory'. Set to 'kafka' for durable stream ingest
+  KAFKA_BOOTSTRAP_SERVERS Kafka broker connection string (e.g. broker:9092)
+  GCP_PROJECT_ID         Google Cloud Project ID for BigQuery & GCS Parquet staging
+  GCS_STAGING_BUCKET     GCS bucket for Airflow Parquet stage handoffs
+  BIGQUERY_DATASET       BigQuery dataset name for analytical warehouse (default: roast_warehouse)
+  RESEND_API_KEY         Resend API key for transactional email & weekly digest
+  RESEND_FROM_EMAIL      From address for email alerts (default: Roast <onboarding@resend.dev>)
+  VAPID_PRIVATE_KEY      Base64url raw 32-byte EC private key for browser push notifications
+  VAPID_PUBLIC_KEY       VAPID public key for WebPush browser registration
   ```
 
   ---
 
   ## Deploy (Production)
 
-  **Backend → DigitalOcean**
+  What actually runs today: the **backend as a container on Heroku**, the
+  **frontend on Vercel**, and **Supabase** for Postgres + auth. (An earlier
+  DigitalOcean App Platform deployment was retired; the GKE/Terraform path
+  below is written and CI-validated but has never been applied — see
+  [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md#honest-remaining-gaps).)
+
+  **Backend → Heroku** (container deploy — uses `backend/Dockerfile`, no Procfile)
   ```
-  web: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+  heroku container:login
+  heroku container:push web -a <your-app>
+  heroku container:release web -a <your-app>
+  ```
+  The image's entrypoint binds Heroku's injected `$PORT`:
+  ```
+  uvicorn app.main:app --host 0.0.0.0 --port $PORT
   ```
 
   **Frontend → Vercel**
   ```
-  NEXT_PUBLIC_API_URL=https://your-backend.ondigitalocean.app
+  NEXT_PUBLIC_API_URL=https://<your-app>.herokuapp.com
+  ```
+  `next.config.ts` deliberately skips `output: "standalone"` when `VERCEL=1`
+  is set, because Vercel runs its own `@vercel/nft` tracing and standalone
+  mode breaks its build.
+
+  **Self-hosting instead** (any Docker host — VM, Render, Fly, Cloud Run):
+  ```
+  docker compose up --build
   ```
 
   ---

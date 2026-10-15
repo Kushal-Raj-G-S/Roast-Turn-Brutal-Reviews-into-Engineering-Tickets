@@ -135,6 +135,11 @@ GCS_STAGING_BUCKET=<project>-roast-staging
 BIGQUERY_DATASET=roast_warehouse
 PIPELINE_VERSION=v1               # tags runs for the regression model
 
+# Tier-0 NVIDIA Hosted Embeddings (Optional)
+EMBEDDING_BACKEND=nvidia           # default "torch" (local ONNX int8)
+NVIDIA_EMBED_API_KEYS=nvapi-1,nvapi-2
+NVIDIA_EMBED_DIMENSION=512
+
 # Off by default. Apply migrations/create_processed_events.sql FIRST —
 # enabling this without the inbox table sends every event to the DLQ.
 EVENT_CONSUMERS_ENABLED=false
