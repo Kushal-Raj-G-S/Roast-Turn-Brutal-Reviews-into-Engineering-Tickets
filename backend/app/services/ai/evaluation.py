@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 NVIDIA_API_URL = os.getenv("NVIDIA_API_URL", "https://integrate.api.nvidia.com/v1")
 # See llm_service.py for why this default changed -- the old one is EOL'd.
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "poolside/laguna-xs-2.1")
 
 _faithfulness = None
 _answer_relevancy = None
@@ -38,7 +38,12 @@ def _get_metrics():
 
         api_key = os.getenv("NVIDIA_API_KEY")
         raw_client = AsyncOpenAI(base_url=NVIDIA_API_URL, api_key=api_key)
-        instructor_client = instructor.from_openai(raw_client, mode=instructor.Mode.TOOLS)
+        # MD_JSON (parse JSON out of the reply text), not TOOLS: the current
+        # model (poolside/laguna-xs-2.1) answers RAGAS's claim-decomposition and
+        # verdict calls with the correct JSON as plain content and no tool_call,
+        # so TOOLS mode raised "No tool calls found" on every call and
+        # faithfulness was never scored.
+        instructor_client = instructor.from_openai(raw_client, mode=instructor.Mode.MD_JSON)
 
         # InstructorModelArgs defaults to max_tokens=1024 -- fine for a plain
         # instruct model, not enough for the configured reasoning model

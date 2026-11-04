@@ -32,7 +32,7 @@ NVIDIA_API_URL = os.getenv("NVIDIA_API_URL", "https://integrate.api.nvidia.com/v
 # measured SLOWER and less reliable in the full 5-step RCA agent pipeline
 # (64-118s per cluster, one outright truncation failure) than this one
 # (~15-45s per cluster once warm). See NEW_ARCHITECTURE_CHANGES.md.
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "poolside/laguna-xs-2.1")
 
 # Sentinel returned by generate() on total failure. Exposed as a constant so
 # callers can distinguish "the model actually said this" from "the call

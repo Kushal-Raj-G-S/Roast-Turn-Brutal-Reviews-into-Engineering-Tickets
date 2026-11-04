@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 NVIDIA_API_URL = os.getenv("NVIDIA_API_URL", "https://integrate.api.nvidia.com/v1")
 # See llm_service.py for why this default changed -- the old one is EOL'd.
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "nvidia/nemotron-3-super-120b-a12b")
+NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "poolside/laguna-xs-2.1")
 
 
 class RootCauseHypothesis(BaseModel):

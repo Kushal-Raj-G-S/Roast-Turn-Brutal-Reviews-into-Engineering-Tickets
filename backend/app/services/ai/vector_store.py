@@ -13,6 +13,7 @@ actual retrieved evidence instead of guessing from a single LLM call.
 """
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -23,7 +24,15 @@ logger = logging.getLogger(__name__)
 
 _COLLECTION = "resolved_clusters"
 _QDRANT_PATH = "./qdrant_data"
-_VECTOR_DIM = 384  # matches all-MiniLM-L6-v2
+# Must equal the dimension of whichever embedder is active: 384 for the local
+# MiniLM / TF-IDF tiers, NVIDIA_EMBED_DIMENSION (512) when EMBEDDING_BACKEND=nvidia.
+# A hardcoded 384 here silently broke every index() once NVIDIA became the
+# default ("could not broadcast input array from shape (512,) into (384,)").
+_VECTOR_DIM = (
+    int(os.getenv("NVIDIA_EMBED_DIMENSION", "512"))
+    if os.getenv("EMBEDDING_BACKEND", "").strip().lower() == "nvidia"
+    else 384
+)
 
 _client: Optional[object] = None
 _embedder: Optional[EmbeddingBackend] = None
@@ -44,6 +53,15 @@ def _get_client():
         logger.info(f"🔧 Opening embedded Qdrant store at {_QDRANT_PATH}")
         _client = QdrantClient(path=_QDRANT_PATH)
         existing = [c.name for c in _client.get_collections().collections]
+        if _COLLECTION in existing:
+            # Self-heal: a collection built at a different dimension can never
+            # accept (or be searched with) vectors of the current one. It only
+            # caches past RCAs, so recreating it is safe.
+            have = _client.get_collection(_COLLECTION).config.params.vectors.size
+            if have != _VECTOR_DIM:
+                logger.warning(f"♻️ Qdrant '{_COLLECTION}' is {have}-dim but embedder is {_VECTOR_DIM}-dim — recreating")
+                _client.delete_collection(_COLLECTION)
+                existing = []
         if _COLLECTION not in existing:
             _client.create_collection(
                 collection_name=_COLLECTION,

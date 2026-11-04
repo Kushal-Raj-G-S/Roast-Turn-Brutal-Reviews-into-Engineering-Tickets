@@ -1,0 +1,12 @@
+-- True per-severity totals for an upload, computed over EVERY cluster before the
+-- top-5-per-band cap used when persisting. Without this, the Severity
+-- Distribution chart can only count the persisted (capped) clusters, so a file
+-- with 14 high-severity clusters showed 5.
+--
+-- Shape: {"critical":{"clusters":n,"reviews":m}, "high":{...}, "medium":{...},
+--         "low":{...}, "total_clusters": N}
+--
+-- Additive and nullable: code that predates this column simply ignores it, so
+-- this is safe to apply before deploying. Existing rows stay NULL and the UI
+-- falls back to counting persisted clusters for them.
+ALTER TABLE uploads ADD COLUMN IF NOT EXISTS severity_counts JSON;

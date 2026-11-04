@@ -48,6 +48,10 @@ class Upload(SQLModel, table=True):
     processed_reviews: Optional[int] = Field(default=None)
     filtered_noise: Optional[int] = Field(default=None)
     clusters_created: Optional[int] = Field(default=None)
+    # True severity totals over ALL clusters, before the top-5-per-band cap
+    # applied when persisting. Shape: {critical:{clusters,reviews}, high:{...},
+    # medium:{...}, low:{...}, total_clusters}. NULL on uploads that predate it.
+    severity_counts: Optional[Dict[str, Any]] = Field(default=None, sa_column=Column(JSON))
     ai_analyzed_count: Optional[int] = Field(default=None)
     processing_time_ms: Optional[int] = Field(default=None)
     processing_time_seconds: Optional[float] = Field(default=None)

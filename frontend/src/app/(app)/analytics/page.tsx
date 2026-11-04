@@ -668,18 +668,31 @@ export default function AnalyticsPage() {
           .order('severity', { ascending: true });
 
         if (clustersData) {
-          // Calculate severity distribution from clusters
-          const severityDist = {
-            critical: clustersData.filter(c => c.severity === 'critical').length,
-            high: clustersData.filter(c => c.severity === 'high').length,
-            medium: clustersData.filter(c => c.severity === 'medium').length,
-            low: clustersData.filter(c => c.severity === 'low').length,
-          };
+          // Prefer the TRUE per-severity totals the backend stores on the upload
+          // (taken over every cluster, before the top-5-per-band persistence
+          // cap). Counting the persisted rows alone only ever shows that capped
+          // sample -- e.g. "5 high" when 14 existed. Older uploads have no
+          // severity_counts, so they fall back to counting persisted clusters.
+          const trueCounts = uploadData?.severity_counts;
+          const severityDist = trueCounts
+            ? {
+                critical: trueCounts.critical?.clusters ?? 0,
+                high: trueCounts.high?.clusters ?? 0,
+                medium: trueCounts.medium?.clusters ?? 0,
+                low: trueCounts.low?.clusters ?? 0,
+              }
+            : {
+                critical: clustersData.filter(c => c.severity === 'critical').length,
+                high: clustersData.filter(c => c.severity === 'high').length,
+                medium: clustersData.filter(c => c.severity === 'medium').length,
+                low: clustersData.filter(c => c.severity === 'low').length,
+              };
+          const trueTotal = trueCounts?.total_clusters ?? clustersData.length;
 
           setAnalytics({
             user_statistics: {
               total_reviews_analyzed: uploadData?.total_reviews || 0,
-              total_issues_found: clustersData.length,
+              total_issues_found: trueTotal,
               total_issues_resolved: clustersData.filter(c => c.status === 'resolved').length,
               average_sentiment_score: 0,
               rating_1_count: 0,
@@ -1262,7 +1275,12 @@ export default function AnalyticsPage() {
               </div>
               <div>
                 <h3 className="font-bold text-white">Severity Distribution</h3>
-                <p className="text-xs text-neutral-500">{totalSeverity} total issues categorized</p>
+                <p className="text-xs text-neutral-500">
+                  {totalSeverity} total issues categorized
+                  {severity_distribution.critical === 0 && totalSeverity > 0
+                    ? ` • no critical issues found across ${totalSeverity} clusters`
+                    : ''}
+                </p>
               </div>
             </div>
 

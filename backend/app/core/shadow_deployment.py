@@ -355,6 +355,8 @@ async def trigger_shadow_deployment(upload_id: int, csv_path: str):
                     upload.processed_reviews = result.v1_output.get("kept_reviews", 0)
                     upload.filtered_noise = result.v1_output.get("filtered_reviews", 0)
                     upload.clusters_created = len(result.v1_output.get("clusters", []))
+                    # True per-severity totals (before the top-N persistence cap).
+                    upload.severity_counts = result.v1_output.get("severity_counts")
                     upload.processing_time_ms = int(result.v1_metrics.duration_ms)
                     upload.processing_time_seconds = round(result.v1_metrics.duration_ms / 1000, 2)
 

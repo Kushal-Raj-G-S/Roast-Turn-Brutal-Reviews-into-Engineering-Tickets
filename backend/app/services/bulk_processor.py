@@ -210,6 +210,7 @@ class BulkProcessor:
             )
             upload.clusters_created = len(set(cluster_assignments))
             upload.processed_reviews = total_rows
+            upload.severity_counts = getattr(self, "severity_summary", None)
             self.session.commit()
             logger.info(f"{log_prefix} Clusters persisted")
             
@@ -233,6 +234,7 @@ class BulkProcessor:
                 "total_rows": total_rows,
                 "kept_rows": kept_count,
                 "cluster_count": upload.clusters_created,
+                "severity_counts": getattr(self, "severity_summary", None),
                 "elapsed_seconds": elapsed,
                 "resources": tracker.get_summary() if tracker else {}
             }
@@ -507,6 +509,15 @@ class BulkProcessor:
             )
             refs = None
 
+        # Per-review keyword hits, computed ONCE over the whole frame (vectorised)
+        # so each cluster's severity reflects all of its reviews, not just the
+        # medoid. Looked up per cluster below via the review positions.
+        _content = df["content"].fillna("").astype(str).str.lower()
+        _m_crit = _content.str.contains(self._CRIT_PAT, regex=True).to_numpy()
+        _m_high = _content.str.contains(self._HIGH_PAT, regex=True).to_numpy()
+        _m_med = _content.str.contains(self._MED_PAT, regex=True).to_numpy()
+        _m_ch = _m_crit | _m_high
+
         # Analyze all clusters and calculate priority scores
         cluster_metadata = []
 
@@ -534,7 +545,12 @@ class BulkProcessor:
             else:
                 issue_specificity = 0.0
 
-            severity = self._calculate_severity(rep_content, avg_rating=avg_rating)
+            shares = (
+                float(_m_crit[pos].mean()),
+                float(_m_ch[pos].mean()),
+                float(_m_med[pos].mean()),
+            )
+            severity = self._calculate_severity(rep_content, avg_rating=avg_rating, shares=shares)
             priority_score = self._calculate_priority_score(
                 severity=severity,
                 cluster_size=len(review_positions),
@@ -556,9 +572,21 @@ class BulkProcessor:
                 'cohesion': cohesion,
             })
 
+        # TRUE severity totals across EVERY cluster, taken before the top-N cap
+        # below. Persisting only the top 5 per band made the Severity
+        # Distribution chart report the capped sample (e.g. "5 high" when 14
+        # existed). Stored on the upload so the UI can show real numbers.
+        self.severity_summary = {
+            sev: {"clusters": 0, "reviews": 0} for sev in ("critical", "high", "medium", "low")
+        }
+        for _m in cluster_metadata:
+            self.severity_summary[_m['severity']]["clusters"] += 1
+            self.severity_summary[_m['severity']]["reviews"] += _m['review_count']
+        self.severity_summary["total_clusters"] = len(cluster_metadata)
+
         # Sort by priority score (descending)
         cluster_metadata.sort(key=lambda x: x['priority_score'], reverse=True)
-        
+
         # Select top clusters by severity category
         selected_clusters = self._select_top_clusters_by_severity(cluster_metadata, top_n=5, log_prefix=log_prefix)
         
@@ -647,7 +675,36 @@ class BulkProcessor:
             self._ref_centroids_cache = None
         return self._ref_centroids_cache
 
-    def _calculate_severity(self, text: str, avg_rating: float = 0.0) -> str:
+    # Keyword groups, matched as substrings (same semantics the representative-
+    # review check always used). Compiled once; applied to EVERY review in a
+    # cluster, not just its medoid.
+    _CRIT_PAT = r"crash|not working|broken|unusable"
+    _HIGH_PAT = r"bug|error|issue|problem|glitch"
+    _MED_PAT = r"slow|lag|annoying|confusing"
+
+    # Share of a cluster's reviews that must hit a group before the cluster
+    # takes that severity. Tunable; chosen so one stray "crash" in a big
+    # cluster of unrelated reviews does NOT make it critical, but a cluster
+    # where roughly 1 in 7 reviews reports crashes does.
+    _CRIT_SHARE = 0.15
+    _HIGH_SHARE = 0.30   # crash OR bug/error/issue terms
+    _MED_SHARE = 0.25
+
+    def _severity_from_shares(self, crit: float, crit_or_high: float, med: float) -> str:
+        if crit >= self._CRIT_SHARE:
+            return "critical"
+        if crit_or_high >= self._HIGH_SHARE:
+            return "high"
+        if med >= self._MED_SHARE:
+            return "medium"
+        return "low"
+
+    def _calculate_severity(
+        self,
+        text: str,
+        avg_rating: float = 0.0,
+        shares: Optional[tuple] = None,
+    ) -> str:
         """
         Cluster severity from keywords AND the cluster's average star rating.
 
@@ -656,6 +713,14 @@ class BulkProcessor:
         mislabelled. The star rating fixes both language-agnostically:
         4-5★ clusters are satisfaction (forced to "low"), 1-2★ clusters are
         real dissatisfaction (floored at "high") even with no English keyword.
+
+        `shares` = (crit, crit_or_high, med): the fraction of ALL reviews in the
+        cluster that hit each keyword group. Judging a 200-review cluster by one
+        representative review under-counted criticals -- a cluster made of crash
+        reports came out "high" whenever its medoid happened not to say "crash".
+        The result is the more severe of the representative-review check and the
+        whole-cluster check, so this can only ever raise a cluster, never lower
+        one the old check already caught.
         """
         text_lower = text.lower()
 
@@ -668,10 +733,15 @@ class BulkProcessor:
         else:
             kw_sev = "low"
 
+        order = ["low", "medium", "high", "critical"]
+        if shares is not None:
+            share_sev = self._severity_from_shares(*shares)
+            if order.index(share_sev) > order.index(kw_sev):
+                kw_sev = share_sev
+
         if not avg_rating or avg_rating <= 0:
             return kw_sev
 
-        order = ["low", "medium", "high", "critical"]
         # Praise: high average stars → not an issue, regardless of keywords.
         if avg_rating >= 3.8:
             return "low"

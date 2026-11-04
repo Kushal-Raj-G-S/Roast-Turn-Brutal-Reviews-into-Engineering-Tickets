@@ -250,6 +250,7 @@ class RealShadowOrchestrator:
                     "total_reviews": stats["total_rows"],
                     "kept_reviews": stats["kept_rows"],
                     "filtered_reviews": stats["total_rows"] - stats["kept_rows"],
+                    "severity_counts": stats.get("severity_counts"),
                     "clusters": [
                         {
                             "id": c.id,
@@ -399,6 +400,7 @@ class RealShadowOrchestrator:
                     "total_reviews": stats["total_rows"],
                     "kept_reviews": stats["kept_rows"],
                     "filtered_reviews": stats["total_rows"] - stats["kept_rows"],
+                    "severity_counts": stats.get("severity_counts"),
                     "clusters": [
                         {
                             "id": c.id,

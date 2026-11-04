@@ -66,6 +66,7 @@ class Upload(Base):
     processed_reviews = Column(Integer, nullable=True)
     filtered_noise = Column(Integer, nullable=True)
     clusters_created = Column(Integer, nullable=True)
+    severity_counts = Column(JSON, nullable=True)  # true totals before the persist cap
     ai_analyzed_count = Column(Integer, nullable=True)
     processing_time_ms = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

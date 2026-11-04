@@ -82,7 +82,7 @@ _NVIDIA_DIM = int(os.getenv("NVIDIA_EMBED_DIMENSION", "512"))
 _NVIDIA_MODELS = [
     m.strip() for m in os.getenv(
         "NVIDIA_EMBED_MODELS",
-        "nvidia/nemotron-3-embed-1b,nvidia/llama-nemotron-embed-vl-1b-v2",
+        "nvidia/llama-nemotron-embed-vl-1b-v2",
     ).split(",") if m.strip()
 ]
 
