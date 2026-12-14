@@ -52,6 +52,10 @@ jobs:
       # their own job below.
       - name: Unit tests
         working-directory: backend
+        env:
+          # app.core.config refuses to import without this. Unit tests never
+          # open a connection, so a placeholder is enough.
+          DATABASE_URL: postgresql+asyncpg://ci:ci@localhost:5432/ci
         run: pytest tests/ -v --tb=short -m "not integration"
 
   integration:
