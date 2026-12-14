@@ -1,0 +1,57 @@
+text,rating,label,split
+The app crashes every time I open the camera on my phone,1,1,train
+Login fails with an error after the latest update,2,1,eval
+"Payment was deducted but premium is still locked, please fix",1,1,train
+Very slow and keeps freezing when I upload a photo,2,1,eval
+Good app but notifications stopped working since the update,3,1,train
+"Cannot sign in, the verification code never arrives",1,1,eval
+Too many ads and the video player is broken,2,1,train
+"App is not working at all, it just shows a blank screen",1,1,eval
+"I like it but please add a dark mode, the white screen hurts at night",3,1,train
+"My chat history disappeared after updating, this is a serious bug",2,1,eval
+Subscription charged twice and support never replied to my problem,1,1,train
+Search gives an error and the page will not load,2,1,eval
+"Keeps crashing on startup, I had to uninstall it",1,1,train
+Nice design but it lags badly on older phones,3,1,eval
+Download button is stuck and nothing happens when I tap it,2,1,train
+"Worst update ever, voice input is completely broken",1,1,eval
+Files fail to sync between my tablet and phone,2,1,train
+Screen freezes during payment and the order is lost,1,1,eval
+"Please add an export option, I cannot save my work anywhere",3,1,train
+Battery drains very fast and the phone heats up while using this,2,1,eval
+Error message appears whenever I try to change my password,1,1,train
+The keyboard covers the text box so I cannot type properly,2,1,eval
+"App deleted all my saved notes without any warning, terrible bug",1,1,train
+"Audio does not play in the lessons, only silence",2,1,eval
+Useful but the offline mode crashes when there is no internet,3,1,train
+Refund not received and the subscription cannot be cancelled,1,1,eval
+Images upload sideways and there is no way to rotate them,2,1,train
+"Nothing loads after login, stuck on the spinner forever",1,1,eval
+good,5,0,train
+Nice app,5,0,eval
+love it,5,0,train
+"Very helpful, thank you",5,0,eval
+great,4,0,train
+awesome app,5,0,eval
+excellent,5,0,train
+best app ever,5,0,eval
+ok nice,4,0,train
+super,5,0,eval
+"amazing, love using it",5,0,train
+very good app for students,5,0,eval
+good one,4,0,train
+perfect,5,0,eval
+thanks a lot,5,0,train
+wow,5,0,eval
+Fantastic and easy to use,5,0,train
+nice and useful,4,0,eval
+I really enjoy this app every day,5,0,train
+wonderful experience so far,5,0,eval
+cool app,5,0,train
+fine,4,0,eval
+outstanding work by the team,5,0,train
+"superb quality, highly recommend",5,0,eval
+helpful for my daily work,5,0,train
+pretty good overall,4,0,eval
+best thing on my phone,5,0,train
+"great job, keep it up",5,0,eval

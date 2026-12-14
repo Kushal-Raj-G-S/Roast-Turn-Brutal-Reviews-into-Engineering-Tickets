@@ -1,0 +1,34 @@
+groups:
+  - name: roast-model
+    rules:
+      - alert: ModelServingDown
+        expr: up{job="roast-api"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: The model API is not answering scrapes.
+
+      - alert: PredictionLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(roast_prediction_latency_seconds_bucket[5m]))) > 0.25
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: p95 inference latency is above 250 ms.
+
+      - alert: InputDrift
+        expr: max by (feature) (roast_input_drift_psi) > 0.25
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Recent requests no longer match training data ({{ $labels.feature }}). Label new samples and retrain."
+
+      # Accuracy cannot be measured live (no labels arrive with requests), so a
+      # lopsided prediction mix is the early warning.
+      - alert: PredictionMixShift
+        expr: |
+          sum(rate(roast_predictions_total{label="actionable"}[30m]))
+            / sum(rate(roast_predictions_total[30m])) > 0.9
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: Over 90% of reviews are being marked actionable.

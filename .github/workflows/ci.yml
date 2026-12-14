@@ -41,6 +41,10 @@ jobs:
             src/infrastructure/messaging/ \
             src/infrastructure/warehouse/ \
             app/core/pipeline_factory.py \
+            src/infrastructure/ml/serving_model.py \
+            src/infrastructure/ml/input_drift.py \
+            src/api/routes/model_serving.py \
+            mlops/train.py mlops/drift_check.py \
             tests/ \
             --output-format=github
 

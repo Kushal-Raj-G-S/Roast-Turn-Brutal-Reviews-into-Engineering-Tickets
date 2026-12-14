@@ -68,3 +68,8 @@ uploads/
 
 # Training data
 data/training*/
+
+# MLflow store, its artifacts and exported model bundles (mlops/train.py)
+mlops/mlflow.db
+mlops/mlartifacts/
+/models/

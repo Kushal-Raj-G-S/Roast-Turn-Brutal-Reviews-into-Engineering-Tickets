@@ -9,3 +9,6 @@ traces
 shadow_results_production
 *.csv
 .git
+**/venv
+mlops/mlflow.db
+mlops/mlartifacts

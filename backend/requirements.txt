@@ -40,6 +40,7 @@ apscheduler>=3.11.0              # in-process weekly digest scheduling — no ex
 
 # Utilities
 python-dotenv>=1.2.0
+prometheus-client>=0.21    # /metrics for model monitoring
 psutil>=7.2.0           # System resource monitoring (CPU/memory tracking)
 
 # Database (PostgreSQL + ORM)

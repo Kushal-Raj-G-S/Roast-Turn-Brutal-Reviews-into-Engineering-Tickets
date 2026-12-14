@@ -1,0 +1,8 @@
+# Experiment tracking and training. Separate venv so the serving image and the
+# 512 MB LITE build do not carry MLflow. scikit-learn and numpy are pinned to
+# what the app serves with: a pickled model must be loaded by the same versions.
+mlflow>=3.1,<4
+scikit-learn==1.9.0
+numpy==2.5.2
+scipy
+joblib

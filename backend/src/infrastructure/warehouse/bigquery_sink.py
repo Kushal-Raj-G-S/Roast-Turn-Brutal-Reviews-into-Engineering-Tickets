@@ -473,8 +473,6 @@ class BigQueryWarehouseSink:
         Timestamps -> ISO strings, NaN/NaT -> None, numpy scalars -> Python
         scalars. Used only by the emulator streaming path.
         """
-        import math
-
         import pandas as pd
 
         records = df.to_dict(orient="records")
@@ -484,8 +482,6 @@ class BigQueryWarehouseSink:
             for k, v in rec.items():
                 if isinstance(v, pd.Timestamp):
                     out[k] = None if pd.isna(v) else v.isoformat()
-                elif isinstance(v, float) and math.isnan(v):
-                    out[k] = None
                 elif v is None or (not isinstance(v, (list, dict)) and pd.isna(v)):
                     out[k] = None
                 elif hasattr(v, "item"):  # numpy scalar

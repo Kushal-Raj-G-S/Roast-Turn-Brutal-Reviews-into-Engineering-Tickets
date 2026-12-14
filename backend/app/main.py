@@ -130,6 +130,16 @@ if os.getenv("ENABLE_V2_ARCHITECTURE", "true").lower() == "true":
     except Exception as e:
         logger.warning(f"⚠️ Failed to register v2 routes: {e}")
 
+# Model serving + Prometheus /metrics. Off by default: unauthenticated, and it
+# needs a model bundle produced by mlops/train.py.
+if os.getenv("ENABLE_MODEL_SERVING", "false").lower() == "true":
+    try:
+        from src.api.routes.model_serving import router as model_serving_router
+        app.include_router(model_serving_router)
+        logger.info("✅ Model serving routes registered")
+    except Exception as e:
+        logger.warning(f"⚠️ Failed to register model serving routes: {e}")
+
 # Add feature flag middleware
 try:
     from src.api.middleware.feature_flags import ArchitectureRoutingMiddleware
