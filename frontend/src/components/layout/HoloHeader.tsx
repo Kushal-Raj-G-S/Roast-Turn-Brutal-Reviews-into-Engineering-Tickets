@@ -377,7 +377,7 @@ export function HoloHeader() {
             userPlan?.plan === 'starter' ? 'text-green-400 bg-green-500/20 border-green-500/50' :
             'text-neutral-300 bg-neutral-800/80 border-neutral-700'
           }`} style={{ fontFamily: 'var(--font-inter)' }}>
-            <span className="uppercase tracking-wide">{userPlan?.label || 'Free'}</span>
+            <span className="uppercase tracking-wide">{userPlan?.label || '…'}</span>
             {userPlan && userPlan.uploads_limit && (
               <>
                 <div className="w-px h-3 bg-current opacity-40" />

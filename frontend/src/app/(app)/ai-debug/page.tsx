@@ -874,7 +874,7 @@ function ExplanationPanel({
 // to list many recognizable names here again without re-verifying each one.
 const POPULAR_MODELS = [
   // Meta
-  { id: "meta/llama-3.1-8b-instruct", label: "Llama 3.1 8B", note: "the real default model", family: "Meta" },
+  { id: "meta/llama-3.1-8b-instruct", label: "Llama 3.1 8B", note: "small and quick", family: "Meta" },
   { id: "meta/llama-3.1-70b-instruct", label: "Llama 3.1 70B", note: "stronger reasoning", family: "Meta" },
   { id: "meta/llama-3.3-70b-instruct", label: "Llama 3.3 70B", note: "newest Meta", family: "Meta" },
   // OpenAI (open-weight)
@@ -1043,7 +1043,7 @@ function PlaygroundPanel({
               onChange={(e) => setModel(e.target.value)}
               onFocus={() => setModelOpen(true)}
               onBlur={() => setModelOpen(false)}
-              placeholder="default (meta/llama-3.1-8b-instruct)"
+              placeholder="default (no extra style)"
               className={`w-full text-xs bg-black/30 border rounded-lg pl-2 pr-7 py-1.5 text-neutral-300 focus:outline-none transition-colors ${
                 modelOpen ? "border-purple-500/50" : "border-white/10"
               }`}
