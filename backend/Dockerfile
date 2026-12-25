@@ -86,6 +86,7 @@ ENV PYTHONUNBUFFERED=1 \
     # model on every pod start.
     HF_HOME=/home/roast/.cache/huggingface \
     LOCAL_EMBEDDING_DIR=/opt/minilm \
+    MALLOC_ARENA_MAX=2 \
     TRANSFORMERS_CACHE=/home/roast/.cache/huggingface
 
 # libgomp1 is required at runtime by torch/onnxruntime; curl is for the

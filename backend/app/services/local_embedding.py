@@ -15,6 +15,12 @@ import numpy as np
 
 DIMENSION = 384
 
+# Kept small for the 512 MB Heroku dyno. With onnxruntime's defaults and batches
+# of 64, embedding 3,000 real reviews took the app to 549 MB; with these, 380 MB
+# (and 2.4s instead of 1.8s).
+_BATCH_SIZE = 16
+_THREADS = 2
+
 
 class LocalOnnxEmbedder:
     """Drop-in for the parts of SentenceTransformer this app uses."""
@@ -27,18 +33,24 @@ class LocalOnnxEmbedder:
         self._tokenizer = Tokenizer.from_file(str(path / "tokenizer.json"))
         self._tokenizer.enable_truncation(max_length=max_seq_length)
         self._tokenizer.enable_padding()
+        options = onnxruntime.SessionOptions()
+        options.enable_cpu_mem_arena = False
+        options.intra_op_num_threads = _THREADS
         self._session = onnxruntime.InferenceSession(
-            str(path / "model.onnx"), providers=["CPUExecutionProvider"]
+            str(path / "model.onnx"), options, providers=["CPUExecutionProvider"]
         )
         self._inputs = {i.name for i in self._session.get_inputs()}
 
-    def encode(self, texts: List[str], batch_size: int = 64, **_kwargs) -> np.ndarray:
-        """Mean-pooled, unit-length embeddings, one row per text."""
+    def encode(self, texts: List[str], **_kwargs) -> np.ndarray:
+        """Mean-pooled, unit-length embeddings, one row per text.
+
+        A caller's batch_size is ignored in favour of _BATCH_SIZE.
+        """
         # Similar lengths together, so short reviews are not padded to long ones.
         order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
         out = np.zeros((len(texts), DIMENSION), dtype="float32")
-        for start in range(0, len(order), batch_size):
-            rows = order[start:start + batch_size]
+        for start in range(0, len(order), _BATCH_SIZE):
+            rows = order[start:start + _BATCH_SIZE]
             encoded = self._tokenizer.encode_batch([texts[i] for i in rows])
             mask = np.array([e.attention_mask for e in encoded], dtype="int64")
             feeds = {
