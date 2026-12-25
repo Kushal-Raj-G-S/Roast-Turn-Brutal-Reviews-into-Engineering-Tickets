@@ -195,7 +195,7 @@ class BulkProcessingPipeline:
 
             # Create Review entities
             reviews = []
-            for _, row in df.iterrows():
+            for number, (_, row) in enumerate(df.iterrows(), start=1):
                 metadata = ReviewMetadata(
                     rating=row.get('score'),
                     version=row.get('version'),
@@ -204,7 +204,7 @@ class BulkProcessingPipeline:
                 )
                 
                 review = Review(
-                    id=None,
+                    id=number,  # row in the file; unique within the upload
                     text=str(row['content']),
                     metadata=metadata,
                     tenant_id=upload.tenant_id
@@ -442,8 +442,12 @@ class BulkProcessingPipeline:
             keywords=self._extract_keywords(reviews)
         )
 
+        cluster_id = ClusterId.generate()
+        for r in reviews:
+            r.cluster_id = cluster_id  # so the warehouse can join reviews to clusters
+
         return Cluster(
-            id=ClusterId.generate(),
+            id=cluster_id,
             upload_id=upload.id,
             tenant_id=upload.tenant_id,
             title=title,

@@ -411,7 +411,7 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
         last_err = "no attempt made"
         async with self._sem:
             for model in self.models:
-                for retry in range(3):  # retries for transient 429/5xx/timeouts
+                for retry in range(3):  # retries for transient 429/5xx
                     try:
                         resp = await client.post(
                             self._API_URL,
@@ -435,7 +435,12 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
                         # 410 EOL / 404 / other 4xx: this model is out, next model
                         last_err = f"{resp.status_code} on {model}: {resp.text[:120]}"
                         break
-                    except Exception as e:  # network blip, timeout
+                    except httpx.TimeoutException as e:
+                        # The API sometimes accepts a request and never answers.
+                        # Asking again only makes the user wait longer.
+                        last_err = f"{type(e).__name__} on {model}"
+                        break
+                    except Exception as e:  # network blip
                         last_err = f"{type(e).__name__} on {model}: {e}"
                         await asyncio.sleep(1.0)
         raise RuntimeError(
@@ -467,7 +472,7 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
             batches = [to_embed[i:i + bs] for i in range(0, len(to_embed), bs)]
             index_batches = [indices[i:i + bs] for i in range(0, len(indices), bs)]
 
-            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
                 try:
                     embedded = await asyncio.gather(
                         *[self._embed_one_batch(client, b) for b in batches]

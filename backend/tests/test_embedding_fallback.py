@@ -42,6 +42,19 @@ def test_retired_model_uses_the_local_one_for_every_text(answer):
     assert [v.dimension for v in vectors] == [384, 384, 384]
 
 
+def test_a_silent_api_is_asked_once_then_the_local_model_is_used(answer):
+    calls = []
+
+    def silent(request):
+        calls.append(request)
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    answer(silent)
+    vectors = asyncio.run(provider(fallback=local).embed_batch(["a"]))
+    assert vectors[0].dimension == 384
+    assert len(calls) == 1
+
+
 def test_hosted_and_local_vectors_are_never_mixed(answer):
     p = provider(fallback=local)
     answer(lambda r: httpx.Response(200, json={"data": [{"embedding": [1.0, 0, 0, 0]}]}))

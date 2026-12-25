@@ -3,8 +3,17 @@ Schema/config tests for BigQueryWarehouseSink — no network, no GCP
 credentials required.
 """
 
-from src.domain.entities import Review
-from src.domain.value_objects import ReviewMetadata
+from unittest.mock import MagicMock
+from uuid import uuid4
+
+from src.domain.entities import Cluster, Review, Upload
+from src.domain.value_objects import (
+    ClusterId,
+    ReviewMetadata,
+    Severity,
+    TenantId,
+    UploadId,
+)
 from src.infrastructure.warehouse.bigquery_sink import (
     CLUSTERS_SCHEMA,
     REVIEW_EXCLUDED_COLUMNS,
@@ -95,3 +104,23 @@ def test_valid_identifiers_are_accepted():
     # Real GCP project ids contain dashes; datasets use underscores.
     sink = BigQueryWarehouseSink(project_id="my-gcp-project-123", dataset="roast_warehouse")
     assert sink.project_id == "my-gcp-project-123"
+
+
+def test_clusters_are_stored_under_the_uploads_tenant(monkeypatch):
+    """Clusters read back from Postgres carry a placeholder tenant. Storing it
+    made the regression model's join on tenant_id match nothing."""
+    monkeypatch.setenv("BIGQUERY_EMULATOR_HOST", "unused:1")
+    owner, placeholder = TenantId(uuid4()), TenantId(5)
+    upload = Upload(id=UploadId(5), tenant_id=owner, user_id=owner.value,
+                    filename="f.csv", file_size_bytes=1, file_path="")
+    cluster = Cluster(id=ClusterId.generate(), upload_id=upload.id, tenant_id=placeholder,
+                      title="Crash", severity=Severity.HIGH)
+    sink = BigQueryWarehouseSink(project_id="p")
+    sink._client = MagicMock()
+    sink._client.insert_rows_json.return_value = []
+
+    sink.load_clusters(upload, [cluster])
+
+    rows = sink._client.insert_rows_json.call_args.args[1]
+    assert [r["tenant_id"] for r in rows] == [str(owner.value)]
+    assert "DELETE" in sink._client.query.call_args.args[0]   # a reload replaces

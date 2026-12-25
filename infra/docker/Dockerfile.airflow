@@ -1,54 +1,38 @@
-# Airflow + the backend's ML stack in ONE image, via TWO fully isolated
-# Python environments -- not one shared interpreter.
+# Airflow on top of the backend image, with two separate Python environments.
 #
-# Why: airflow/dags/roast_pipeline_dag.py's tasks shell out to
-# backend/scripts/airflow_stage_runner.py rather than importing backend code
-# into Airflow's own process. Confirmed by testing (not a guess): Airflow
-# 2.10.5's own ORM models require SQLAlchemy 1.4 (MappedAnnotationError
-# under 2.0's stricter mapping), while this backend's SQLModel-based models
-# require SQLAlchemy 2.0 the same way (`cannot import name 'DOUBLE'` under
-# 1.4). A single shared environment cannot satisfy both. Two isolated venvs
-# means neither dependency set ever has to compromise for the other:
-#   - /opt/airflow-venv  -- apache-airflow only, its own pinned deps
-#   - the base image's Python -- backend/requirements.txt, unconstrained,
-#     identical to what backend/Dockerfile ships to production
+# Airflow 2.10 needs SQLAlchemy 1.4 and the backend needs 2.0, so they cannot
+# share one. The DAG runs each stage as a separate process instead:
+#   - /opt/venv          the backend, exactly as shipped (Python 3.13)
+#   - /opt/airflow-venv  Airflow only, with its own pinned versions (Python 3.12)
 #
-# This image is for LOCAL DEMO use only (running Airflow standalone inside
-# Docker Desktop's Linux VM, since Airflow's standalone command does not run
-# on native Windows at all -- confirmed by testing, not just its own
-# warning). It is not what backend/Dockerfile ships to production.
+# For local use, see infra/data-platform/.
 
-FROM python:3.12-slim
+ARG BACKEND_IMAGE=roast-backend:local
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PYTHONUNBUFFERED=1 \
-    AIRFLOW_HOME=/opt/airflow \
-    PATH="/opt/airflow-venv/bin:$PATH"
-
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential gcc g++ curl \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /opt/airflow
-
-# ---------- venv 1: the backend's real dependency set (base Python) ----------
-# CPU-only torch first (same reasoning as backend/Dockerfile: plain `pip
-# install torch` pulls the multi-GB CUDA runtime otherwise).
-COPY backend/requirements.txt /tmp/backend-requirements.txt
-RUN pip install --upgrade pip \
-    && pip install "torch>=2.9.0" --index-url https://download.pytorch.org/whl/cpu \
-    && pip install -r /tmp/backend-requirements.txt
-
-# ---------- venv 2: Airflow, fully isolated ----------
-# A separate venv (not --system-site-packages) so Airflow's own constraints
-# file resolves against a clean slate and can never see, let alone downgrade,
-# anything installed above.
+# Built on its own so a backend change does not reinstall Airflow.
+FROM python:3.13-slim AS airflow
 ARG AIRFLOW_VERSION=2.10.5
-ARG PYTHON_VERSION=3.12
-RUN python -m venv /opt/airflow-venv \
-    && /opt/airflow-venv/bin/pip install --upgrade pip \
-    && /opt/airflow-venv/bin/pip install "apache-airflow==${AIRFLOW_VERSION}" \
-        --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt"
+ENV UV_PYTHON_INSTALL_DIR=/opt/python
+RUN pip install --no-cache-dir uv \
+    && uv venv --python 3.12 /opt/airflow-venv \
+    && uv pip install --no-cache --python /opt/airflow-venv/bin/python "apache-airflow==${AIRFLOW_VERSION}" \
+        --constraint "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-3.12.txt"
 
+FROM ${BACKEND_IMAGE}
+USER root
+COPY --from=airflow /opt/python /opt/python
+COPY --from=airflow /opt/airflow-venv /opt/airflow-venv
+RUN mkdir -p /opt/airflow && chown roast:roast /opt/airflow
+
+ENV AIRFLOW_HOME=/opt/airflow \
+    PYTHONPATH=/app \
+    ROAST_BACKEND_PYTHON=/opt/venv/bin/python \
+    ROAST_STAGE_RUNNER=/app/scripts/airflow_stage_runner.py \
+    ROAST_BACKEND_CWD=/app
+# After the backend's own path entries, so `python` still means the backend's.
+ENV PATH="${PATH}:/opt/airflow-venv/bin"
+
+USER roast
 EXPOSE 8080
+HEALTHCHECK NONE
 CMD ["airflow", "standalone"]

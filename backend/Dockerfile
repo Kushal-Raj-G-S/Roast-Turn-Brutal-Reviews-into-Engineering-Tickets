@@ -103,7 +103,7 @@ COPY --from=builder /opt/minilm /opt/minilm
 WORKDIR /app
 COPY --chown=roast:roast . .
 
-RUN mkdir -p /home/roast/.cache/huggingface \
+RUN mkdir -p /home/roast/.cache/huggingface /app/uploads \
     && chown -R roast:roast /home/roast /app
 
 USER roast

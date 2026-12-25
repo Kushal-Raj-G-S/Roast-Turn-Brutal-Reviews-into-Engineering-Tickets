@@ -323,24 +323,58 @@ problems, now fixed:
 Limits: one node, the LITE image, no email key (the digest job ran, but sent
 nothing). A pod that dies in the middle of an upload leaves it unfinished.
 
+## Local data platform run (2026-12-26)
+
+`infra/data-platform/` runs the whole data path on one laptop for free
+([how to run it](../infra/data-platform/README.md)). Kafka, Airflow, dbt,
+Terraform and Postgres are real. Cloud Storage and BigQuery are local stand-ins.
+The data was 3,000 real reviews, of which 890 are left after noise filtering.
+
+| Part | What ran | Result |
+|---|---|---|
+| Terraform | `validate`, `plan`, `apply` for the bucket | Plan: 10 resources. Bucket created. The rest is plan-only: Google's provider crashed on the BigQuery emulator's reply, and IAM has no stand-in |
+| Kafka | 3,000 reviews through the v2 API | Finished in 4.2 s with 5 issues. 10 events published. Each consumer handled the completion once, with no backlog |
+| Airflow | The same reviews through the 7-stage DAG | Same result as the API: 890 kept, 5 issues. 77 to 146 s per run, mostly process startup |
+| Airflow retry | File missing on the first try, then put back | Second try passed and the run succeeded |
+| Airflow failure | File never there | 4 tries over 18 minutes, then the upload was marked failed with a message for the user |
+| Airflow rescue | An upload stuck in "processing" after an app restart | Finished by the DAG |
+| Reload | Same upload run again | Rows replaced, not duplicated |
+| dbt | `build`: 5 models, 20 tests | All 25 passed on the final build |
+| Regression report | Same reviews as v1 and v2, with v2 ratings all set to 1 star | All 5 issues flagged `REGRESSED_SEVERITY` |
+
+**Problems it exposed, now fixed:**
+
+- The hosted embedding service accepted a request and never answered, so an
+  upload hung. It now gets 20 s, then the local model takes over.
+- With BigQuery down, the whole API froze. Warehouse writes now run in a thread
+  with a two-minute limit, and the API kept answering in milliseconds.
+- Airflow runs never marked the upload finished or failed. They now do both.
+- Warehouse issues carried the wrong tenant ID, so the regression report matched
+  nothing. Reviews had no ID and no link to their issue.
+- An issue seen in two uploads on one version gave duplicate report rows, which
+  would break the `MERGE` on real BigQuery. Only the latest run counts now.
+
+**Limits of the stand-ins:** the BigQuery emulator cannot run dbt's `MERGE`, so
+the reports are rebuilt in full each time. It also uses more memory with every
+query, so it has a limit and restarts from disk when it reaches it.
+
 ## Honest remaining gaps
 
-- **Not deployed to GKE.** Dockerfile, manifests and Terraform are
-  complete and validated, and they run on a local kind cluster — but
-  nothing is running on GKE. `gcloud` + `terraform apply` + `kubectl apply` is the
-  remaining step. **Don't claim live GKE experience until it's actually
-  running.**
-- **BigQuery and GCS were tested against emulators, not real GCP.** The
-  emulators cover SQL semantics and the storage round-trip, but not IAM,
-  Workload Identity, partition pruning, real load-job behaviour, or
-  billing. Those need a real (free-tier) GCP project.
-- **The full DAG has never executed end to end.** Its structure, imports
-  and every component it calls are tested, but no run has gone
-  load → filter → score → embed → cluster → warehouse against real
-  services with a real upload. That needs the GCP project above.
-- **Consumers are off by default.** `EVENT_CONSUMERS_ENABLED=false` until
-  `migrations/create_processed_events.sql` is applied. The code and its
-  idempotency are tested; the switch is deliberately not flipped.
+- **Nothing here runs on Google Cloud.** The manifests ran on a local kind
+  cluster, and Kafka, Airflow, dbt and Terraform ran on a laptop against
+  stand-ins for Cloud Storage and BigQuery. IAM, Workload Identity, partition
+  pruning, real load jobs, dbt's incremental `MERGE` and cost are untested.
+  **Don't claim GKE, GCP or BigQuery production experience from this.**
+- **The live site does not use Kafka or Airflow.** It keeps the in-memory event
+  bus, and `EVENT_CONSUMERS_ENABLED` stays off there.
+- **Reviews in the warehouse have no actionability score.** No scorer is wired
+  into the pipeline, so `actionable_count` is always 0 in the dbt report.
+- **A warehouse outage longer than two minutes needs a manual rerun.** The upload
+  still finishes for the user, but its warehouse rows need the Airflow run.
+- **Rerunning an old upload makes it look like the newest one** in the regression
+  report, because runs are ordered by when they were loaded.
+- **A quick Airflow retry may fail on real BigQuery**, which can refuse to delete
+  rows that were streamed in moments earlier. The emulator does not do this.
 - **`load_reviews_from_gcs` ignores extra Parquet columns** via
   `ignore_unknown_values`. Deliberate (staging carries the raw embedding
   the warehouse drops), but it also means a genuine schema typo loads

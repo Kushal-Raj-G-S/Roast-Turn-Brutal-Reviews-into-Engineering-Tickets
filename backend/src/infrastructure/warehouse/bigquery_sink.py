@@ -399,7 +399,8 @@ class BigQueryWarehouseSink:
             rows.append({
                 "cluster_id": c.id.value,
                 "upload_id": upload_id,
-                "tenant_id": str(c.tenant_id.value),
+                # Not c.tenant_id: clusters read back from Postgres do not carry it.
+                "tenant_id": str(upload.tenant_id.value),
                 "title": c.title,
                 "issue_fingerprint": compute_issue_fingerprint(c.title, keywords),
                 "severity": c.severity.value,
@@ -444,16 +445,7 @@ class BigQueryWarehouseSink:
         return result.output_rows or 0
 
     def _delete_upload_rows(self, table_id: str, upload_id) -> None:
-        """Idempotent replace: delete this upload's rows before a (re)load.
-
-        Skipped on the local emulator: goccy/bigquery-emulator nil-pointer-
-        crashes on DELETE DML (then the client retries the 500 until it times
-        out). The emulator's tables are ephemeral in-memory and start empty per
-        run, so there is nothing to delete there anyway. Production keeps the
-        real delete-then-load idempotency.
-        """
-        if os.getenv("BIGQUERY_EMULATOR_HOST"):
-            return
+        """Idempotent replace: delete this upload's rows before a (re)load."""
         from google.cloud import bigquery
 
         client = self._get_client()
@@ -523,17 +515,16 @@ class BigQueryWarehouseSink:
 
         # Idempotent: a DAG retry replaces this run's row rather than
         # double-counting it in the regression model.
-        if not os.getenv("BIGQUERY_EMULATOR_HOST"):
-            client.query(
-                f"DELETE FROM `{table_id}` "  # noqa: S608 - identifier validated, values parameterized
-                f"WHERE upload_id = @upload_id AND pipeline_version = @pv",
-                job_config=bigquery.QueryJobConfig(
-                    query_parameters=[
-                        bigquery.ScalarQueryParameter("upload_id", "INT64", upload_id),
-                        bigquery.ScalarQueryParameter("pv", "STRING", pipeline_version),
-                    ]
-                ),
-            ).result()
+        client.query(
+            f"DELETE FROM `{table_id}` "  # noqa: S608 - identifier validated, values parameterized
+            f"WHERE upload_id = @upload_id AND pipeline_version = @pv",
+            job_config=bigquery.QueryJobConfig(
+                query_parameters=[
+                    bigquery.ScalarQueryParameter("upload_id", "INT64", upload_id),
+                    bigquery.ScalarQueryParameter("pv", "STRING", pipeline_version),
+                ]
+            ),
+        ).result()
 
         row = {
             "upload_id": upload_id,

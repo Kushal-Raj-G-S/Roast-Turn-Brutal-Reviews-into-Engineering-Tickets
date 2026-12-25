@@ -28,6 +28,7 @@ unchanged, only the process boundary moved.
 import argparse
 import asyncio
 import sys
+from datetime import datetime, timezone
 
 
 def _staging_store():
@@ -38,6 +39,45 @@ def _staging_store():
     return GCSStagingStore(
         bucket=config.GCS_STAGING_BUCKET, project_id=config.GCP_PROJECT_ID
     )
+
+
+async def _complete_upload(pipeline, upload, total_reviews, reviews, clusters, started_at):
+    """Mark the upload finished and announce it, as BulkProcessingPipeline.execute() does."""
+    from app.core.config import config
+    from src.domain.events import UploadCompletedEvent
+    from src.domain.value_objects import ProcessingMetrics
+    from src.infrastructure.messaging.consumers import WAREHOUSE_CONSUMER, _claim_event
+
+    elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(started_at)
+    total_time_ms = int(elapsed.total_seconds() * 1000)
+    upload.complete(
+        ProcessingMetrics(
+            total_reviews=total_reviews,
+            filtered_noise=total_reviews - len(reviews),
+            actionable_reviews=len(reviews),
+            clusters_created=len(clusters),
+            ai_analyzed_count=0,
+            processing_time_ms=total_time_ms,
+            stage_timings={},
+            memory_peak_mb=0.0,
+            cpu_utilization=0.0,
+        )
+    )
+    await pipeline.upload_repo.update(upload)
+
+    event = UploadCompletedEvent.create(
+        upload_id=upload.id,
+        tenant_id=upload.tenant_id,
+        clusters_created=len(clusters),
+        total_time_ms=total_time_ms,
+    )
+    if config.EVENT_BUS_BACKEND != "memory":
+        # The DAG has its own load_warehouse task. Claiming the event for the
+        # warehouse consumer stops it loading the same clusters a second time.
+        _claim_event(
+            str(event.event_id), WAREHOUSE_CONSUMER, event.event_type.value, upload.id.value
+        )
+    await pipeline.event_bus.publish(event)
 
 
 async def _run(args) -> str | None:
@@ -63,6 +103,8 @@ async def _run(args) -> str | None:
             return uri
 
         if args.stage == "load_and_validate":
+            upload.start_processing()
+            await pipeline.upload_repo.update(upload)
             reviews = await pipeline._load_and_validate_csv(upload)
             return _push(reviews)
 
@@ -86,11 +128,17 @@ async def _run(args) -> str | None:
             clusters = await pipeline._rank_clusters(upload, clusters)
             saved = await pipeline._persist_clusters(upload, clusters)
             print(f"[cluster_and_rank] persisted {len(saved)} clusters", file=sys.stderr)
-            return None
+            # Staged again because the reviews now carry their cluster_id.
+            uri = _push(reviews)
+            loaded = _pull(store.uri(args.upload_id, args.run_id, "load_and_validate"))
+            await _complete_upload(
+                pipeline, upload, len(loaded), reviews, saved, args.started_at
+            )
+            return uri
 
         elif args.stage == "load_warehouse":
-            from src.infrastructure.warehouse.bigquery_sink import BigQueryWarehouseSink
             from app.core.config import config
+            from src.infrastructure.warehouse.bigquery_sink import BigQueryWarehouseSink
 
             sink = BigQueryWarehouseSink(
                 project_id=config.GCP_PROJECT_ID,
@@ -98,7 +146,7 @@ async def _run(args) -> str | None:
                 location=config.BIGQUERY_LOCATION,
             )
             sink.ensure_schema()
-            sink.load_reviews_from_gcs(args.embed_uri, args.upload_id)
+            sink.load_reviews_from_gcs(args.input_uri, args.upload_id)
 
             clusters = await pipeline.cluster_repo.list_by_upload(upload_id)
             sink.load_clusters(upload, clusters)
@@ -112,6 +160,20 @@ async def _run(args) -> str | None:
             store.cleanup_run(args.upload_id, args.run_id)
             return None
 
+        elif args.stage == "mark_failed":
+            # Without this the user's upload would say "processing" for ever.
+            # A warehouse failure comes after completion, so it changes nothing.
+            if not upload.is_terminal_state:
+                from src.domain.events import UploadFailedEvent
+
+                message = "The processing pipeline failed. Please upload the file again."
+                upload.fail(message)
+                await pipeline.upload_repo.update(upload)
+                await pipeline.event_bus.publish(
+                    UploadFailedEvent.create(upload.id, upload.tenant_id, message)
+                )
+            return None
+
         else:
             raise ValueError(f"Unknown stage: {args.stage}")
 
@@ -122,10 +184,18 @@ def main():
     parser.add_argument("--upload-id", required=True, type=int)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--input-uri", default=None)
-    parser.add_argument("--embed-uri", default=None)
+    parser.add_argument("--started-at", default=None)
     args = parser.parse_args()
 
-    output_uri = asyncio.run(_run(args))
+    async def _run_and_close():
+        from src.infrastructure.messaging.bus_provider import shutdown_event_bus
+
+        try:
+            return await _run(args)
+        finally:
+            await shutdown_event_bus()
+
+    output_uri = asyncio.run(_run_and_close())
     if output_uri:
         # Deliberately the ONLY thing printed to stdout -- this line is what
         # Airflow's BashOperator captures as the task's XCom return_value.

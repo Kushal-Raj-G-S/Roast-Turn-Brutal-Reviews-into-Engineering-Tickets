@@ -338,9 +338,16 @@ jobs:
               "load_warehouse",
               "cleanup_staging",
           ]
-          actual = [t.task_id for t in dag.topological_sort()]
+          actual = [t.task_id for t in dag.topological_sort() if t.task_id != "mark_failed"]
           if actual != expected_chain:
               failures.append(f"task order changed: {actual} != {expected_chain}")
+
+          # Runs only on failure, so the user's upload does not say "processing" for ever.
+          mark_failed = dag.get_task("mark_failed")
+          if mark_failed.trigger_rule != "one_failed":
+              failures.append(f"mark_failed trigger rule is {mark_failed.trigger_rule}")
+          if mark_failed.upstream_task_ids != set(expected_chain[:-1]):
+              failures.append("mark_failed does not watch every stage")
 
           embed = dag.get_task("generate_embeddings")
           if embed.retries < 5:

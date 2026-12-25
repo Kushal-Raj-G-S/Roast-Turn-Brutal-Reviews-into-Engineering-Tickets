@@ -140,7 +140,7 @@
   | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS · Framer Motion |
   | Database | PostgreSQL (Supabase) with connection pool diagnostic monitoring (`/health/db`) |
   | Auth & Security | Supabase Auth (email / Google / GitHub OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
-  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes inside Docker, using kind ([details](#docker--kubernetes-run-locally)) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
+  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes inside Docker, using kind ([details](#docker--kubernetes-run-locally)) · Kafka, Airflow, dbt and Terraform against local stand-ins for Google Cloud ([details](#data-platform-run-locally)) — **Written, never deployed to Google Cloud:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
 
   ---
 
@@ -330,9 +330,42 @@
   - The hosted embedding model had been retired. A small local model in the image now takes over.
   - A newer library version stopped uploads from finishing. Versions are now pinned in `backend/constraints.txt`.
 
-  **Not done:** Google Kubernetes Engine (manifests and Terraform are written but
-  never applied), more than one node, canary or blue-green releases. Details:
+  **Not done:** Google Kubernetes Engine (the manifests are written but never
+  applied there), more than one node, canary or blue-green releases. Details:
   [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md).
+
+  ---
+
+  ## Data platform (run locally)
+
+  Kafka, Airflow, dbt and Terraform, run on one laptop at no cost. Cloud Storage
+  and BigQuery are **local stand-ins, not Google Cloud**, and the live site does not
+  use any of this. How to run it: [infra/data-platform/README.md](infra/data-platform/README.md).
+
+  | Tool | What it does in Roast |
+  |---|---|
+  | Kafka | Carries an event for each finished upload to the user alert and the warehouse loader |
+  | Airflow | Runs the same pipeline as 7 separate stages, with retries, to redo or rescue an upload |
+  | BigQuery (emulator) | Keeps reviews, issues and run metrics for reporting |
+  | dbt | Builds the issue summary and the "did this get worse?" report, with 20 data tests |
+  | Terraform | Describes the Google Cloud resources; locally it creates only the bucket |
+
+  **Tested on it (26 Dec 2026), with 3,000 real reviews:**
+
+  | Test | Result |
+  |---|---|
+  | Upload through the API and Kafka | 4.2 s, 5 issues, every event handled once |
+  | Same reviews through Airflow | Same 5 issues, 77 to 146 s per run |
+  | First stage fails once | Retried, then finished |
+  | First stage keeps failing | 4 tries, then the upload is marked failed with a message for the user |
+  | BigQuery goes down | The API keeps working |
+  | dbt build | 5 models and 20 data tests, all passed |
+  | Same reviews with the ratings made worse | All 5 issues reported as regressed |
+
+  The run exposed several bugs, now fixed: a silent embedding service could hang an
+  upload, a BigQuery outage froze the API, and Airflow runs never marked an upload
+  as finished. Full record and limits:
+  [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md#local-data-platform-run-2026-12-26).
 
   ---
 
@@ -360,7 +393,7 @@
   What actually runs today: the **backend as a container on Heroku**, the
   **frontend on Vercel**, and **Supabase** for Postgres + auth. (An earlier
   DigitalOcean App Platform deployment was retired; the GKE/Terraform path
-  below is written and CI-validated but has never been applied — see
+  was only tried on a laptop and never applied to Google Cloud — see
   [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md#honest-remaining-gaps).)
 
   **Backend → Heroku** (container deploy — uses `backend/heroku.yml` and `backend/Dockerfile`, no Procfile)
@@ -410,7 +443,7 @@
   /infra
     kind/           Runs the manifests on a local cluster inside Docker (up.ps1)
     monitoring/     Prometheus, alert rules, Grafana dashboard
-    terraform/      Google Cloud resources (written, never applied)
+    terraform/      Google Cloud resources (applied only to a local stand-in)
   /frontend
     src/
       app/          Next.js App Router pages (dashboard, upload, analytics,

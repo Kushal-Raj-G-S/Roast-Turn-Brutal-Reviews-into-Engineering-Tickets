@@ -22,6 +22,7 @@ table first (see migrations/create_processed_events.sql) and skips if the
 claim conflicts.
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -33,6 +34,7 @@ NOTIFICATION_CONSUMER = "upload_notifications"
 # Second, independent consumer of UPLOAD_COMPLETED. Its own name means the
 # inbox dedups it separately from the notification consumer.
 WAREHOUSE_CONSUMER = "warehouse_loader"
+WAREHOUSE_TIMEOUT_S = 120
 
 
 def _claim_event(
@@ -174,6 +176,52 @@ async def handle_upload_failed(message: Message) -> None:
     )
 
 
+def _load_warehouse(upload, clusters) -> None:
+    """Blocking: write one finished upload's metrics and clusters to BigQuery."""
+    from app.core.config import Config
+    from src.infrastructure.warehouse.bigquery_sink import BigQueryWarehouseSink
+
+    sink = BigQueryWarehouseSink(
+        project_id=Config.GCP_PROJECT_ID,
+        dataset=Config.BIGQUERY_DATASET,
+        location=Config.BIGQUERY_LOCATION,
+    )
+    sink.ensure_schema()
+
+    # One row per run, keyed by (upload_id, pipeline_version) -- the table
+    # the dbt regression model diffs versions against. Streaming insert,
+    # so it does not depend on the load-job path below.
+    if upload.metrics:
+        sink.load_upload_metrics(
+            upload, upload.metrics, pipeline_version=Config.PIPELINE_VERSION
+        )
+        logger.info(f"Warehoused metrics for upload {upload.id.value}")
+
+    if not clusters:
+        logger.info(f"Upload {upload.id.value} produced no clusters; nothing more to warehouse")
+        return
+
+    try:
+        rows = sink.load_clusters(upload, clusters)
+        logger.info(
+            f"Warehoused upload {upload.id.value}: {rows} cluster rows -> "
+            f"{Config.GCP_PROJECT_ID}.{Config.BIGQUERY_DATASET}"
+        )
+    except Exception as load_err:
+        # Kept separate from the metrics insert above so one cannot mask
+        # the other. load_clusters uses a batch LOAD JOB (deliberately --
+        # streaming is billed and caps near 10MB, see the module
+        # docstring), and a load job is a resumable upload.
+        # goccy/bigquery-emulator panics on that request with
+        # "runtime error: invalid memory address or nil pointer
+        # dereference", so the cluster load cannot be exercised against
+        # the emulator at all. Real BigQuery handles it normally.
+        logger.error(
+            f"Cluster load-job failed for upload {upload.id.value} "
+            f"(metrics still warehoused): {load_err}"
+        )
+
+
 async def handle_upload_completed_warehouse(message: Message) -> None:
     """
     Mirror a finished upload into the BigQuery warehouse.
@@ -225,14 +273,6 @@ async def handle_upload_completed_warehouse(message: Message) -> None:
             PostgresClusterRepository,
             PostgresUploadRepository,
         )
-        from src.infrastructure.warehouse.bigquery_sink import BigQueryWarehouseSink
-
-        sink = BigQueryWarehouseSink(
-            project_id=Config.GCP_PROJECT_ID,
-            dataset=Config.BIGQUERY_DATASET,
-            location=Config.BIGQUERY_LOCATION,
-        )
-        sink.ensure_schema()
 
         # Read through the repositories, NOT raw SQLModel rows. The sink is
         # written against the domain entities (src/domain/entities.py) and does
@@ -251,38 +291,12 @@ async def handle_upload_completed_warehouse(message: Message) -> None:
                 return
             clusters = await cluster_repo.list_by_upload(UploadId(upload_id))
 
-        # One row per run, keyed by (upload_id, pipeline_version) -- the table
-        # the dbt regression model diffs versions against. Streaming insert,
-        # so it does not depend on the load-job path below.
-        if upload.metrics:
-            sink.load_upload_metrics(
-                upload, upload.metrics, pipeline_version=Config.PIPELINE_VERSION
-            )
-            logger.info(f"Warehoused metrics for upload {upload_id}")
-
-        if not clusters:
-            logger.info(f"Upload {upload_id} produced no clusters; nothing more to warehouse")
-            return
-
-        try:
-            rows = sink.load_clusters(upload, clusters)
-            logger.info(
-                f"Warehoused upload {upload_id}: {rows} cluster rows -> "
-                f"{Config.GCP_PROJECT_ID}.{Config.BIGQUERY_DATASET}"
-            )
-        except Exception as load_err:
-            # Kept separate from the metrics insert above so one cannot mask
-            # the other. load_clusters uses a batch LOAD JOB (deliberately --
-            # streaming is billed and caps near 10MB, see the module
-            # docstring), and a load job is a resumable upload.
-            # goccy/bigquery-emulator panics on that request with
-            # "runtime error: invalid memory address or nil pointer
-            # dereference", so the cluster load cannot be exercised against
-            # the emulator at all. Real BigQuery handles it normally.
-            logger.error(
-                f"Cluster load-job failed for upload {upload_id} "
-                f"(metrics still warehoused): {load_err}"
-            )
+        # In a thread, because the BigQuery client blocks: called directly, an
+        # unreachable BigQuery froze every API request until it gave up. The
+        # limit stops one bad load holding up everyone else's events.
+        await asyncio.wait_for(
+            asyncio.to_thread(_load_warehouse, upload, clusters), WAREHOUSE_TIMEOUT_S
+        )
 
     except Exception as e:
         # Left claimed on purpose: a partially-completed load job re-run by a
@@ -290,7 +304,7 @@ async def handle_upload_completed_warehouse(message: Message) -> None:
         # which is worse than a gap. Backfill deliberately via the Airflow DAG,
         # which is idempotent per upload_id.
         logger.error(
-            f"Warehouse load failed for upload {upload_id} (non-fatal, upload still OK): {e}",
+            f"Warehouse load failed for upload {upload_id} (non-fatal, upload still OK): {e!r}",
             exc_info=True,
         )
 

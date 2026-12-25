@@ -73,6 +73,7 @@ STAGE_EMBED = "generate_embeddings"
 STAGE_CLUSTER = "cluster_and_rank"
 STAGE_WAREHOUSE = "load_warehouse"
 STAGE_CLEANUP = "cleanup_staging"
+STAGE_FAILED = "mark_failed"
 
 # The Python that has the backend's real dependencies (SQLAlchemy 2.0,
 # SQLModel, torch, faiss, ...) -- the base image's interpreter, deliberately
@@ -93,7 +94,7 @@ _UPLOAD_ID = "{{ dag_run.conf['upload_id'] }}"
 _RUN_ID = "{{ run_id }}"
 
 
-def _cmd(stage: str, input_task: str | None = None, embed_task: str | None = None) -> str:
+def _cmd(stage: str, input_task: str | None = None) -> str:
     """Build the BashOperator command for one stage."""
     parts = [
         BACKEND_PYTHON,
@@ -101,17 +102,16 @@ def _cmd(stage: str, input_task: str | None = None, embed_task: str | None = Non
         "--stage", stage,
         "--upload-id", _UPLOAD_ID,
         "--run-id", _RUN_ID,
+        "--started-at", "{{ dag_run.start_date.isoformat() }}",
     ]
     if input_task:
         parts += ["--input-uri", f"{{{{ ti.xcom_pull(task_ids='{input_task}') }}}}"]
-    if embed_task:
-        parts += ["--embed-uri", f"{{{{ ti.xcom_pull(task_ids='{embed_task}') }}}}"]
     return " ".join(parts)
 
 
 with DAG(
     dag_id="roast_bulk_review_pipeline",
-    description="Ingest -> filter -> score -> embed -> cluster -> persist -> warehouse -> dbt",
+    description="Ingest -> filter -> score -> embed -> cluster -> persist -> warehouse",
     default_args=default_args,
     schedule=None,  # triggered per-upload by the API, or manually for backfill
     start_date=datetime(2026, 1, 1),
@@ -155,7 +155,7 @@ with DAG(
 
     load_warehouse = BashOperator(
         task_id=STAGE_WAREHOUSE,
-        bash_command=_cmd(STAGE_WAREHOUSE, embed_task=STAGE_EMBED),
+        bash_command=_cmd(STAGE_WAREHOUSE, input_task=STAGE_CLUSTER),
         cwd=BACKEND_CWD,
     )
 
@@ -163,6 +163,15 @@ with DAG(
         task_id=STAGE_CLEANUP,
         bash_command=_cmd(STAGE_CLEANUP),
         trigger_rule=TriggerRule.ALL_SUCCESS,
+        cwd=BACKEND_CWD,
+    )
+
+    # Runs only when a stage has used up its retries. The run itself still
+    # shows as failed, because cleanup_staging never ran.
+    mark_failed = BashOperator(
+        task_id=STAGE_FAILED,
+        bash_command=_cmd(STAGE_FAILED),
+        trigger_rule=TriggerRule.ONE_FAILED,
         cwd=BACKEND_CWD,
     )
 
@@ -175,3 +184,11 @@ with DAG(
         >> load_warehouse
         >> cleanup_staging
     )
+    [
+        load_and_validate,
+        filter_noise,
+        score_actionability,
+        generate_embeddings,
+        cluster_and_rank,
+        load_warehouse,
+    ] >> mark_failed

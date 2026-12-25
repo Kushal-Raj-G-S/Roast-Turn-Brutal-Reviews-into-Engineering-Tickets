@@ -42,7 +42,13 @@ runs as (
         c.title,
         c.severity,
         coalesce(sr.rank, 0) as severity_rank,
-        c.review_count
+        c.review_count,
+        -- An issue can turn up in several uploads on the same version. Only the
+        -- latest counts: one row per issue and version, as the merge key needs.
+        row_number() over (
+            partition by m.tenant_id, c.issue_fingerprint, m.pipeline_version
+            order by m.created_at desc, c.review_count desc, c.cluster_id
+        ) as recency
     from {{ ref('stg_upload_metrics') }} m
     join {{ ref('stg_clusters') }} c
         on c.upload_id = m.upload_id
@@ -68,6 +74,7 @@ with_lag as (
         lag(review_count) over w as prev_review_count,
         lag(pipeline_version) over w as prev_pipeline_version
     from runs
+    where recency = 1
     window w as (
         partition by tenant_id, issue_fingerprint
         order by run_created_at, pipeline_version
