@@ -67,13 +67,13 @@ RUN pip install uv \
         && uv pip install -r requirements.txt -c constraints.txt ; \
     fi
 
-# The local embedding model (17 MB), used when the hosted one is unavailable.
-# Pinned and checksummed: https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2
+# The local embedding model (23 MB), used when the hosted one is unavailable.
+# Pinned and checksummed: https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2
 RUN mkdir /opt/minilm && cd /opt/minilm \
-    && url=https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2/resolve/4ca70771034acceecb2e72475f72050fcdde4ddc \
+    && url=https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/1110a243fdf4706b3f48f1d95db1a4f5529b4d41 \
     && python -c "import sys, urllib.request as u; [u.urlretrieve(a, b) for a, b in zip(sys.argv[1::2], sys.argv[2::2])]" \
         "$url/onnx/model_quint8_avx2.onnx" model.onnx "$url/tokenizer.json" tokenizer.json \
-    && echo "7b411e18f5974428b388be5667cf76d57c2a52968e1d6b0153a30a8ccfb34204  model.onnx" | sha256sum -c -
+    && echo "b941bf19f1f1283680f449fa6a7336bb5600bdcd5f84d10ddc5cd72218a0fd21  model.onnx" | sha256sum -c -
 
 # ---------- runtime ----------
 FROM python:3.13-slim AS runtime

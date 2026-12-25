@@ -4,7 +4,7 @@
 
   Roast ingests raw user reviews, clusters them by semantic similarity, runs an **agentic LLM pipeline** for Root Cause Analysis (with retrieval over past resolved issues and automated quality scoring), and exports structured tickets straight to GitHub Issues or Linear. Built for mobile teams who are drowning in feedback but starved for signal.
 
-  **Live at → [roast.systems](https://roast.systems)**
+  **Live at → [www.roast.systems](https://www.roast.systems)**
 
   ---
 
@@ -130,7 +130,7 @@
   | Layer | Tech |
   |---|---|
   | Backend | FastAPI · Python 3.13 · SQLModel · SQLAlchemy |
-  | Embeddings | **Tier 0:** Hosted NVIDIA API (`nvidia/nemotron-3.5-embed-1b`, multi-key rotation) · **Tier 1:** Local ONNX int8 `paraphrase-MiniLM-L3-v2` (built into the image, runs without torch) · **Tier 2:** HuggingFace API · **Tier 3:** sklearn TF-IDF + SVD |
+  | Embeddings | **Tier 0:** Hosted NVIDIA API (`nvidia/nemotron-3.5-embed-1b`, multi-key rotation) · **Tier 1:** Local ONNX int8 `all-MiniLM-L6-v2` (built into the image, runs without torch) · **Tier 2:** HuggingFace API · **Tier 3:** sklearn TF-IDF + SVD |
   | Agentic RCA | LangGraph (multi-step agent) · Instructor (schema-validated structured output) · RAGAS (Faithfulness / Answer Relevancy scoring) |
   | Retrieval / Memory | Qdrant (embedded, on-disk vector store) + BM25, fused with Reciprocal Rank Fusion, cross-encoder reranked |
   | Observability | Langfuse (optional) with local JSONL trace-log fallback |

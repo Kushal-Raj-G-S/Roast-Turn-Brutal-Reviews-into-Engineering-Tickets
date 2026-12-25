@@ -59,7 +59,7 @@ class ApplicationConfig:
     
     # Embedding Configuration
     EMBEDDING_PROVIDER: str = os.getenv("EMBEDDING_PROVIDER", "sentence_transformers")
-    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "paraphrase-MiniLM-L3-v2")
+    EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
     OPENAI_API_KEY: Optional[str] = os.getenv("OPENAI_API_KEY")
     # NVIDIA hosted embeddings (EMBEDDING_PROVIDER=nvidia) — no local torch,
     # so the app fits a 512 MB dyno while still using real semantic

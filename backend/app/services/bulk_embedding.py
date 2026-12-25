@@ -33,13 +33,11 @@ from app.core.config import config
 
 logger = logging.getLogger(__name__)
 
-# Default to the 3-layer MiniLM: ~2.2x faster on CPU than the 6-layer
-# all-MiniLM-L6-v2 (benchmarked: 825 vs 373 texts/s), which cuts a 200k-review
-# embed from ~110s to ~50s — the whole "clusters visible" pipeline lands
-# around a minute. Same 384-dim output, so nothing downstream changes.
-# Override with EMBEDDING_LOCAL_MODEL=sentence-transformers/all-MiniLM-L6-v2
-# to trade that speed back for the 6-layer model's slightly better clustering.
-_MODEL_ID = os.getenv("EMBEDDING_LOCAL_MODEL", "sentence-transformers/paraphrase-MiniLM-L3-v2")
+# On 3,399 real complaints from 16 apps, this model matched a review to one about
+# the same issue 52% of the time, against 47% for paraphrase-MiniLM-L3-v2, which
+# is about twice as fast. Both are 384-dim. Set EMBEDDING_LOCAL_MODEL to change it
+# (the torch-free image always uses the model its Dockerfile puts in).
+_MODEL_ID = os.getenv("EMBEDDING_LOCAL_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 
 # Set EMBEDDING_BACKEND=hf_api to use the hosted API tier instead of loading
 # torch locally (e.g. on a host too memory-constrained for a local model).

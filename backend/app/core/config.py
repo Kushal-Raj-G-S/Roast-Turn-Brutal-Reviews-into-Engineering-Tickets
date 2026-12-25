@@ -40,7 +40,7 @@ class Config:
     # Embedding model
     MODEL_NAME: str = os.getenv(
         "MODEL_NAME",
-        "paraphrase-MiniLM-L3-v2"  # Fast, small model (128 dims)
+        "all-MiniLM-L6-v2"
     )
     
     # Batch processing
