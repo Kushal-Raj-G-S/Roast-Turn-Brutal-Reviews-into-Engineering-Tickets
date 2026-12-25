@@ -140,7 +140,7 @@
   | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS · Framer Motion |
   | Database | PostgreSQL (Supabase) with connection pool diagnostic monitoring (`/health/db`) |
   | Auth & Security | Supabase Auth (email / Google / GitHub OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
-  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes manifests on a kind cluster (`infra/kind/up.ps1`) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
+  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes inside Docker, using kind ([details](#docker--kubernetes-run-locally)) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
 
   ---
 
@@ -226,7 +226,7 @@
   # Backend (Python 3.13+, Node 18+ required)
   cd backend
   python -m venv venv && .\venv\Scripts\activate   # Windows
-  pip install -r requirements.txt
+  pip install -r requirements.txt -c constraints.txt   # pinned, tested versions
   uvicorn app.main:app --reload                     # → localhost:8000
 
   # Frontend
@@ -267,6 +267,94 @@
 
   ---
 
+  ## Docker & Kubernetes (run locally)
+
+  **What "local" means here:** Kubernetes runs *inside Docker* on one laptop.
+  [kind](https://kind.sigs.k8s.io) ("Kubernetes in Docker") starts a Docker
+  container that acts as the Kubernetes node, and Roast's pods run inside it. It is
+  real Kubernetes, but with one node and no cloud. The live site does not use it;
+  it runs as a single container on Heroku.
+
+  ```
+  Laptop
+  └── Docker Desktop
+      └── kind node (one Docker container = the Kubernetes cluster)
+          └── namespace: roast
+              ├── roast-backend     2–4 pods, scaled on CPU
+              ├── weekly-digest     CronJob, Mondays 09:00 UTC
+              ├── postgres          throwaway database
+              ├── supabase-auth     login server (GoTrue)
+              ├── prometheus        metrics + alert rules
+              └── grafana           dashboard
+  ```
+
+  | Tool | What it does in Roast |
+  |---|---|
+  | Docker | Builds the backend image (`backend/Dockerfile`), used by both Heroku and Kubernetes |
+  | kind | Creates the local cluster |
+  | Deployment | Keeps the backend pods running, replaces dead ones, does rolling updates and rollbacks |
+  | Service | One stable address in front of all backend pods |
+  | Autoscaler (HPA) | Adds pods when average CPU passes 70% |
+  | Pod disruption budget | Limits how many pods planned maintenance can take down at once |
+  | CronJob | Sends the weekly digest once, however many pods are running |
+  | ConfigMap / Secret | Settings and keys, kept out of the image |
+  | Kustomize | Reuses the cloud manifests in `k8s/`, changing only what a laptop needs (`infra/kind/`) |
+  | Prometheus + Grafana | Collect and show request, latency and drift metrics |
+
+  **Run it** (needs Docker Desktop, `kind`, `kubectl`, and `backend/.env` with the NVIDIA keys):
+  ```powershell
+  .\infra\kind\up.ps1
+
+  # Then, each in its own terminal:
+  kubectl --context kind-roast -n roast port-forward svc/roast-backend-svc 8000:80   # http://localhost:8000/docs
+  kubectl --context kind-roast -n roast port-forward svc/grafana 3001:3000           # http://localhost:3001
+
+  # Remove the whole cluster:
+  kind delete cluster --name roast
+  ```
+
+  **Tested on it (25 Dec 2026):**
+
+  | Test | Result |
+  |---|---|
+  | Delete a pod, then a rolling update, under constant requests | 1,611 requests, 0 failed |
+  | Release a broken version, roll back, then update again, under constant requests | 913 requests, 0 failed |
+  | Autoscaling | 2 → 4 pods, triggered by CPU use at pod startup, not by user traffic |
+  | Signup, login, wrong password | Worked; wrong password rejected (401) |
+  | Upload 3,000 real reviews | About 4–5 s on each of the v1 and v2 pipelines |
+  | Backend memory after those uploads | 490 MB peak |
+
+  **Problems this run exposed, now fixed:**
+  - Pods ignored the stop signal and were killed after 60 s. They now stop in about 1 s.
+  - Every pod sent its own weekly digest, and two pods could process the same upload.
+  - The hosted embedding model had been retired. A small local model in the image now takes over.
+  - A newer library version stopped uploads from finishing. Versions are now pinned in `backend/constraints.txt`.
+
+  **Not done:** Google Kubernetes Engine (manifests and Terraform are written but
+  never applied), more than one node, canary or blue-green releases. Details:
+  [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md).
+
+  ---
+
+  ## MLOps: train, track, serve, monitor
+
+  A small scikit-learn model that predicts whether a review is actionable, taken
+  through the full model lifecycle. Commands: [backend/mlops/README.md](backend/mlops/README.md).
+
+  | Step | How |
+  |---|---|
+  | Train and track | `mlops/train.py` logs five candidates to MLflow with parameters, metrics, data fingerprint and git commit |
+  | Promote | The best one becomes `champion` only if it beats a simple baseline and the current champion |
+  | Serve | `POST /api/v2/model/predict`, off unless `ENABLE_MODEL_SERVING=true` (on in the kind cluster) |
+  | Monitor | `GET /metrics` → Prometheus (4 alert rules) → Grafana |
+  | Detect drift | PSI compares recent input with the training data; `mlops/drift_check.py` does the same for a file |
+
+  **Limits:** the training labels come from rules, not people, so a high score means
+  "agrees with the rules". The upload pipeline does not use this model, and
+  retraining is manual.
+
+  ---
+
   ## Deploy (Production)
 
   What actually runs today: the **backend as a container on Heroku**, the
@@ -275,11 +363,10 @@
   below is written and CI-validated but has never been applied — see
   [docs/PLATFORM_REARCHITECTURE.md](docs/PLATFORM_REARCHITECTURE.md#honest-remaining-gaps).)
 
-  **Backend → Heroku** (container deploy — uses `backend/Dockerfile`, no Procfile)
+  **Backend → Heroku** (container deploy — uses `backend/heroku.yml` and `backend/Dockerfile`, no Procfile)
   ```
-  heroku container:login
-  heroku container:push web -a <your-app>
-  heroku container:release web -a <your-app>
+  git subtree split --prefix backend          # prints a commit id
+  git push heroku <commit-id>:main            # Heroku builds it from backend/heroku.yml
   ```
   The image's entrypoint binds Heroku's injected `$PORT`:
   ```
@@ -318,6 +405,12 @@
     migrations/     SQL migration scripts
     export_schema_snapshot.py     Dump live DB schema (no data) for backup/cloning
     restore_schema_from_snapshot.py  Replay a schema snapshot onto a fresh Supabase project
+    mlops/          Model training (MLflow) and drift check
+  /k8s              Kubernetes manifests (deployment, service, autoscaler, CronJob)
+  /infra
+    kind/           Runs the manifests on a local cluster inside Docker (up.ps1)
+    monitoring/     Prometheus, alert rules, Grafana dashboard
+    terraform/      Google Cloud resources (written, never applied)
   /frontend
     src/
       app/          Next.js App Router pages (dashboard, upload, analytics,
