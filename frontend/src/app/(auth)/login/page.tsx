@@ -235,14 +235,6 @@ export default function LoginPage({
           </Link>
         </p>
       </motion.div>
-
-      {/* Terms */}
-      <p className="text-center text-xs text-neutral-600 mt-6">
-        By signing in, you agree to our{" "}
-        <Link href="#" className="underline hover:text-neutral-400">Terms</Link>
-        {" "}and{" "}
-        <Link href="#" className="underline hover:text-neutral-400">Privacy Policy</Link>
-      </p>
     </div>
   );
 }

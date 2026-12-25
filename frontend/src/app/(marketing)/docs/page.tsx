@@ -9,140 +9,142 @@
 import { motion } from "framer-motion";
 import { Code, FileText, Zap, Shield } from "lucide-react";
 
+const API = "https://roast-systems-api-f43013cfbb54.herokuapp.com";
+
 const sections = [
   {
     title: "Getting Started",
     icon: Zap,
     content: [
       {
-        subtitle: "Quick Start",
-        description: "Get up and running in 5 minutes",
-        code: `// Install the SDK
-npm install @roast/sdk
-
-// Initialize
-import { RoastClient } from '@roast/sdk';
-
-const client = new RoastClient({
-  apiKey: process.env.ROAST_API_KEY
-});
-
-// Upload reviews
-const result = await client.reviews.upload({
-  file: reviewsFile,
-  platform: 'google_play'
-});`,
-      },
-    ],
-  },
-  {
-    title: "Authentication",
-    icon: Shield,
-    content: [
-      {
-        subtitle: "API Keys",
-        description: "All API requests require authentication via API key",
-        code: `curl -X POST https://api.roast.dev/v1/reviews \\
-  -H "Authorization: Bearer YOUR_API_KEY" \\
+        subtitle: "Log In",
+        description:
+          "Create an account on this site first. Logging in returns an access token, which every other request needs. It lasts about an hour.",
+        code: `curl -X POST ${API}/auth/login \\
   -H "Content-Type: application/json" \\
-  -d '{"reviews": [...]}'`,
+  -d '{"email": "you@company.com", "password": "..."}'
+
+Response:
+  {
+    "access_token": "eyJ...",
+    "refresh_token": "...",
+    "token_type": "bearer",
+    "expires_in": 3600,
+    "user": { ... }
+  }`,
       },
     ],
   },
   {
-    title: "CSV Upload API",
+    title: "Uploads",
     icon: FileText,
     content: [
       {
         subtitle: "Upload Reviews",
-        description: "POST endpoint to upload and analyze review data",
-        code: `POST /api/bulk/upload
+        description: "Send a CSV file. Processing carries on in the background.",
+        code: `curl -X POST ${API}/upload \\
+  -H "Authorization: Bearer ACCESS_TOKEN" \\
+  -F "file=@reviews.csv"
 
-Headers:
-  Authorization: Bearer YOUR_API_KEY
-  Content-Type: multipart/form-data
-
-Body:
-  file: CSV file with reviews
-  
 Response:
   {
-    "upload_id": "uuid",
-    "status": "processing",
-    "total_reviews": 1500,
-    "estimated_time": "2-3 minutes"
+    "upload_id": 42,
+    "status": "pending",
+    "message": "Upload created successfully. ..."
   }`,
       },
       {
-        subtitle: "Get Upload Status",
-        description: "Check processing status of uploaded reviews",
-        code: `GET /api/bulk/upload/{upload_id}
+        subtitle: "Check Progress",
+        description: "Ask every few seconds until the status is completed or failed.",
+        code: `GET /uploads/{upload_id}/progress
 
 Response:
   {
-    "upload_id": "uuid",
+    "upload_id": 42,
     "status": "completed",
+    "filename": "reviews.csv",
     "total_reviews": 1500,
-    "clusters_created": 23,
-    "noise_filtered": 142
+    "filtered_noise": 1138,
+    "clusters_created": 2,
+    ...
   }`,
       },
     ],
   },
   {
-    title: "Clusters API",
+    title: "Clusters",
     icon: Code,
     content: [
       {
         subtitle: "List Clusters",
-        description: "Get all clusters for an upload",
-        code: `GET /api/bulk/clusters/{upload_id}
+        description: "The issues found in one of your uploads",
+        code: `GET /uploads/{upload_id}/clusters
 
 Response:
-  {
-    "clusters": [
-      {
-        "cluster_id": 1,
-        "label": "App Crashes on Launch",
-        "summary": "Multiple users reporting...",
-        "severity": "critical",
-        "review_count": 45,
-        "avg_rating": 1.8
-      }
-    ]
-  }`,
+  [
+    {
+      "id": 7,
+      "title": "...",
+      "severity": "high",
+      "status": "fresh_roast",
+      "review_count": 162,
+      ...
+    }
+  ]`,
       },
       {
         subtitle: "Get Cluster Details",
-        description: "Retrieve full details for a specific cluster",
-        code: `GET /api/bulk/clusters/{upload_id}/{cluster_id}
+        description: "One issue with its root-cause report and sample reviews",
+        code: `GET /clusters/{cluster_id}
 
 Response:
   {
-    "cluster_id": 1,
-    "label": "App Crashes on Launch",
-    "summary": "Users report the app crashes...",
-    "severity": "critical",
-    "reviews": [
-      {
-        "text": "App crashes every time...",
-        "rating": 1,
-        "date": "2024-01-15"
-      }
-    ]
+    "id": 7,
+    "title": "...",
+    "severity": "high",
+    "rca_title": "...",
+    "rca_hypothesis": "...",
+    "rca_steps": "...",
+    "rca_fix": "...",
+    "affected_versions": ["..."],
+    "sample_reviews": [{ "content": "...", "rating": 1, ... }],
+    ...
   }`,
+      },
+      {
+        subtitle: "Change Status",
+        description:
+          "Mark an issue resolved, and a later upload will tell you if the fix didn't hold. Statuses: fresh_roast, assigned, in_progress, resolved, wont_fix.",
+        code: `PATCH /clusters/{cluster_id}/status
+
+Body:
+  { "status": "resolved" }`,
+      },
+    ],
+  },
+  {
+    title: "Everything Else",
+    icon: Shield,
+    content: [
+      {
+        subtitle: "Full API Reference",
+        description: "Every endpoint, generated from the running backend. You can try them there too.",
+        code: `${API}/docs`,
       },
     ],
   },
 ];
 
 const csvFormat = {
-  required: ["text", "rating"],
-  optional: ["date", "user_id", "platform"],
-  example: `text,rating,date
-"Great app! Love the features",5,2024-01-15
-"Crashes on startup",1,2024-01-14
-"Good but needs improvement",3,2024-01-13`,
+  required: [["content", "The review itself. Also accepted: text, review and similar names"]],
+  optional: [
+    ["score", "Stars from 1 to 5. Also accepted: rating, stars"],
+    ["appVersion", "Shows which app versions an issue affects"],
+  ],
+  example: `content,score,appVersion
+"Great app! Love the features",5,2.4.0
+"Crashes on startup",1,2.4.1
+"Good but needs improvement",3,2.4.1`,
 };
 
 export default function DocsPage() {
@@ -185,8 +187,8 @@ export default function DocsPage() {
               <div>
                 <h3 className="text-lg font-bold mb-2 text-green-500">Required Columns</h3>
                 <ul className="list-disc list-inside text-neutral-300 space-y-1">
-                  {csvFormat.required.map((col) => (
-                    <li key={col}><code className="text-orange-500">{col}</code> - Review text and rating</li>
+                  {csvFormat.required.map(([col, about]) => (
+                    <li key={col}><code className="text-orange-500">{col}</code> - {about}</li>
                   ))}
                 </ul>
               </div>
@@ -194,8 +196,8 @@ export default function DocsPage() {
               <div>
                 <h3 className="text-lg font-bold mb-2 text-blue-500">Optional Columns</h3>
                 <ul className="list-disc list-inside text-neutral-300 space-y-1">
-                  {csvFormat.optional.map((col) => (
-                    <li key={col}><code className="text-orange-500">{col}</code> - Additional metadata</li>
+                  {csvFormat.optional.map(([col, about]) => (
+                    <li key={col}><code className="text-orange-500">{col}</code> - {about}</li>
                   ))}
                 </ul>
               </div>
@@ -257,13 +259,13 @@ export default function DocsPage() {
           >
             <h2 className="text-2xl font-bold mb-4">Need Help?</h2>
             <p className="text-neutral-300 mb-6">
-              Our support team is here to help you integrate ROAST
+              Something not working? Open an issue on GitHub
             </p>
             <a
-              href="mailto:hello@roast.systems"
+              href="https://github.com/Kushal-Raj-G-S/Roast-Turn-Brutal-Reviews-into-Engineering-Tickets/issues"
               className="inline-block px-8 py-3 bg-gradient-to-r from-orange-500 to-red-600 rounded-full font-semibold uppercase tracking-wider text-sm hover:scale-105 transition-transform"
             >
-              Contact Support
+              Open an Issue
             </a>
           </motion.div>
         </div>

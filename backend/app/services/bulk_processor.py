@@ -304,6 +304,10 @@ class BulkProcessor:
                 column_mapping[col] = "appVersion"
             elif col_lower in ["thumbsupcount", "thumbs_up_count", "likes", "upvotes"]:
                 column_mapping[col] = "thumbsUpCount"
+            elif col_lower in ["date", "reviewdate", "createdat"] and "at" not in df.columns:
+                column_mapping[col] = "at"
+            elif col_lower == "devicetype" and "device" not in df.columns:
+                column_mapping[col] = "device"
         
         if column_mapping:
             df = df.rename(columns=column_mapping)
@@ -619,7 +623,7 @@ class BulkProcessor:
                     'rating': int(review_row.get('score', 0)) if pd.notna(review_row.get('score')) else None,
                     'date': safe_get(review_row, 'at'),
                     'version': safe_get(review_row, 'appVersion'),
-                    'device': self._extract_device(review_row['content'])
+                    'device': safe_get(review_row, 'device') or self._extract_device(review_row['content'])
                 })
             
             cluster = Cluster(

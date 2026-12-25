@@ -6,8 +6,7 @@
  */
 
 import Link from "next/link";
-import { Mail } from "lucide-react";
-import { GithubIcon, XIcon } from "@/components/ui/BrandIcons";
+import { GithubIcon } from "@/components/ui/BrandIcons";
 
 export function MarketingFooter() {
   return (
@@ -61,14 +60,14 @@ export function MarketingFooter() {
                 </Link>
               </li>
               <li>
-                <Link href="#api" className="text-sm text-neutral-500 hover:text-white transition-colors">
+                <a href="https://roast-systems-api-f43013cfbb54.herokuapp.com/docs" target="_blank" rel="noopener noreferrer" className="text-sm text-neutral-500 hover:text-white transition-colors">
                   API Reference
-                </Link>
+                </a>
               </li>
               <li>
-                <Link href="#changelog" className="text-sm text-neutral-500 hover:text-white transition-colors">
+                <a href="https://github.com/Kushal-Raj-G-S/Roast-Turn-Brutal-Reviews-into-Engineering-Tickets/commits/main" target="_blank" rel="noopener noreferrer" className="text-sm text-neutral-500 hover:text-white transition-colors">
                   Changelog
-                </Link>
+                </a>
               </li>
             </ul>
           </div>
@@ -81,23 +80,10 @@ export function MarketingFooter() {
                 href="https://github.com/Kushal-Raj-G-S/Roast-Turn-Brutal-Reviews-into-Engineering-Tickets"
                 target="_blank"
                 rel="noopener noreferrer"
+                aria-label="Roast on GitHub"
                 className="p-2 rounded-lg bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
               >
                 <GithubIcon className="w-5 h-5" />
-              </a>
-              <a
-                href="https://twitter.com"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-lg bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                <XIcon className="w-5 h-5" />
-              </a>
-              <a
-                href="mailto:hello@roast.systems"
-                className="p-2 rounded-lg bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
-              >
-                <Mail className="w-5 h-5" />
               </a>
             </div>
           </div>
@@ -108,14 +94,6 @@ export function MarketingFooter() {
           <p className="text-sm text-neutral-600">
             © 2026 Roast. All rights reserved.
           </p>
-          <div className="flex items-center gap-6">
-            <Link href="#privacy" className="text-sm text-neutral-600 hover:text-neutral-400 transition-colors">
-              Privacy
-            </Link>
-            <Link href="#terms" className="text-sm text-neutral-600 hover:text-neutral-400 transition-colors">
-              Terms
-            </Link>
-          </div>
         </div>
       </div>
     </footer>
