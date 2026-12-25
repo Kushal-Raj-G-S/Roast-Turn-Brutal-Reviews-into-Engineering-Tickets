@@ -15,6 +15,11 @@ def local(texts):
     return np.ones((len(texts), 384), dtype="float32")
 
 
+@pytest.fixture(autouse=True)
+def not_paused(monkeypatch):
+    monkeypatch.setattr(NvidiaEmbeddingProvider, "_paused_until", 0.0)
+
+
 @pytest.fixture
 def answer(monkeypatch):
     """Make the hosted API give this response."""
@@ -53,6 +58,24 @@ def test_a_silent_api_is_asked_once_then_the_local_model_is_used(answer):
     vectors = asyncio.run(provider(fallback=local).embed_batch(["a"]))
     assert vectors[0].dimension == 384
     assert len(calls) == 1
+
+
+def test_after_a_failure_the_api_is_left_alone_for_a_while(answer, monkeypatch):
+    calls = []
+
+    def count(request):
+        calls.append(request)
+        return gone(request)
+
+    answer(count)
+    asyncio.run(provider(fallback=local).embed_batch(["a"]))
+    # Another instance too: v1 uploads create one per call
+    asyncio.run(provider(fallback=local).embed_batch(["b"]))
+    assert len(calls) == 1
+
+    monkeypatch.setattr(NvidiaEmbeddingProvider, "_paused_until", 0.0)   # time is up
+    asyncio.run(provider(fallback=local).embed_batch(["c"]))
+    assert len(calls) == 2
 
 
 def test_hosted_and_local_vectors_are_never_mixed(answer):

@@ -78,7 +78,7 @@ export function MarketingFooter() {
             <h4 className="font-semibold text-white mb-4">Connect</h4>
             <div className="flex items-center gap-4">
               <a
-                href="https://github.com"
+                href="https://github.com/Kushal-Raj-G-S/Roast-Turn-Brutal-Reviews-into-Engineering-Tickets"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="p-2 rounded-lg bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
@@ -94,7 +94,7 @@ export function MarketingFooter() {
                 <XIcon className="w-5 h-5" />
               </a>
               <a
-                href="mailto:hello@roast.dev"
+                href="mailto:hello@roast.systems"
                 className="p-2 rounded-lg bg-white/5 text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
               >
                 <Mail className="w-5 h-5" />

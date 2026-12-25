@@ -118,9 +118,9 @@
 
   ## Authentication
 
-  - Email + password signup/login
+  - Email + password signup/login, email confirmation and password reset
   - **Google OAuth** one-click sign-in
-  - **GitHub OAuth** one-click sign-in
+  - **GitHub OAuth** sign-in — built, but switched off until the GitHub provider is enabled in Supabase (`NEXT_PUBLIC_GITHUB_LOGIN=true` shows the button)
   - All auth via Supabase — JWTs, refresh tokens, session management handled automatically
 
   ---
@@ -139,7 +139,7 @@
   | Notifications | Resend (transactional email & Monday weekly digest) · WebPush / VAPID (browser push) · Slack & Discord incoming webhooks |
   | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS · Framer Motion |
   | Database | PostgreSQL (Supabase) with connection pool diagnostic monitoring (`/health/db`) |
-  | Auth & Security | Supabase Auth (email / Google / GitHub OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
+  | Auth & Security | Supabase Auth (email / Google OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
   | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes inside Docker, using kind ([details](#docker--kubernetes-run-locally)) · Kafka, Airflow, dbt and Terraform against local stand-ins for Google Cloud ([details](#data-platform-run-locally)) — **Written, never deployed to Google Cloud:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
 
   ---
@@ -447,7 +447,7 @@
   /frontend
     src/
       app/          Next.js App Router pages (dashboard, upload, analytics,
-                    ai-debug, clusters, pricing, settings, login, docs)
+                    ai-debug, clusters, pricing, settings, login, signup, docs)
       components/   KanbanBoard, TicketExportModal, UsageDashboard, SpotlightCard,
                     AgentAnalysisPanel, BrandIcons, PipelineScrollWorld (landing hero)
   /dataset          25+ real app review CSVs (Instagram, WhatsApp, TikTok, Spotify…)

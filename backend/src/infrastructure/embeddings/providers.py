@@ -5,6 +5,7 @@ Supports multiple embedding models with caching and optimization.
 
 import asyncio
 import logging
+import time
 import hashlib
 from typing import Any, Callable, Dict, List, Optional
 
@@ -363,6 +364,12 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
 
     _API_URL = "https://integrate.api.nvidia.com/v1/embeddings"
 
+    # After a failure, don't ask again for a while. During an outage every call
+    # otherwise waits for the full timeout, and one upload makes several calls.
+    # Shared by all instances, because v1 uploads create a new one per call.
+    _PAUSE_SECONDS = 15 * 60
+    _paused_until = 0.0
+
     def __init__(
         self,
         api_keys: List[str],
@@ -474,9 +481,15 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
 
             async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
                 try:
-                    embedded = await asyncio.gather(
-                        *[self._embed_one_batch(client, b) for b in batches]
-                    )
+                    if time.monotonic() < NvidiaEmbeddingProvider._paused_until:
+                        raise RuntimeError("NVIDIA embedding is paused after a recent failure")
+                    try:
+                        embedded = await asyncio.gather(
+                            *[self._embed_one_batch(client, b) for b in batches]
+                        )
+                    except RuntimeError:
+                        NvidiaEmbeddingProvider._paused_until = time.monotonic() + self._PAUSE_SECONDS
+                        raise
                 except RuntimeError as e:
                     if self._fallback is None:
                         raise

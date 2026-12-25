@@ -8,16 +8,26 @@
 
 import { motion } from "framer-motion";
 import Link from "next/link";
-import { useState } from "react";
+import { use, useState } from "react";
 import { Mail, Lock, ArrowRight, Loader2, AlertCircle } from "lucide-react";
 import { GoogleIcon, GithubIcon } from "@/components/ui/BrandIcons";
-import { supabase } from "@/lib/supabase/client";
+import { safeNext } from "@/lib/safe-next";
+import { GITHUB_LOGIN_ENABLED, supabase } from "@/lib/supabase/client";
 
-export default function LoginPage() {
+export default function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ redirect?: string; error?: string }>;
+}) {
+  const params = use(searchParams);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(
+    params.error === "link"
+      ? "That link couldn't sign you in. If you were confirming your email, sign in below; otherwise ask for a new link."
+      : ""
+  );
 
   // Handle Google Sign In
   const handleGoogleSignIn = async () => {
@@ -69,8 +79,8 @@ export default function LoginPage() {
       
       if (error) throw error;
       
-      // Redirect to dashboard
-      window.location.href = "/dashboard";
+      // Back to the page that asked for a login, or the dashboard
+      window.location.href = safeNext(params.redirect);
     } catch (error: any) {
       setError(error.message);
       setIsLoading(false);
@@ -133,14 +143,14 @@ export default function LoginPage() {
             <GoogleIcon className="w-5 h-5" />
             Continue with Google
           </button>
-          <button 
+          {GITHUB_LOGIN_ENABLED && <button 
             onClick={handleGithubSignIn}
             disabled={isLoading}
             className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-xl bg-white/5 border border-white/10 text-white font-medium hover:bg-white/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <GithubIcon className="w-5 h-5" />
             Continue with GitHub
-          </button>
+          </button>}
         </div>
 
         {/* Divider */}

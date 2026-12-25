@@ -260,7 +260,7 @@ export default function DocsPage() {
               Our support team is here to help you integrate ROAST
             </p>
             <a
-              href="mailto:support@roast.dev"
+              href="mailto:hello@roast.systems"
               className="inline-block px-8 py-3 bg-gradient-to-r from-orange-500 to-red-600 rounded-full font-semibold uppercase tracking-wider text-sm hover:scale-105 transition-transform"
             >
               Contact Support

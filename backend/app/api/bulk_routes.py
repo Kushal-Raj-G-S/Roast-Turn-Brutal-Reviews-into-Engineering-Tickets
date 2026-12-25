@@ -17,6 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 from sqlmodel import Session, select, func
 from sqlalchemy import text
+from sqlalchemy.orm import object_session
 import jwt as pyjwt
 
 from app.models.bulk_models import Upload, Cluster, PushSubscription
@@ -164,6 +165,25 @@ def get_db_session():
         session.close()
 
 
+def _own_upload(session: Session, upload_id: int, user: Profile) -> Upload:
+    """The upload, if it belongs to this user."""
+    upload = session.get(Upload, upload_id)
+    if not upload:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if str(upload.user_id) != str(user.id):
+        raise HTTPException(status_code=403, detail="Not authorized to view this upload")
+    return upload
+
+
+def _own_cluster(session: Session, cluster_id: int, user: Profile) -> Cluster:
+    """The cluster, if it is part of one of this user's uploads."""
+    cluster = session.get(Cluster, cluster_id)
+    if not cluster:
+        raise HTTPException(status_code=404, detail="Cluster not found")
+    _own_upload(session, cluster.upload_id, user)
+    return cluster
+
+
 @router.post("/upload", response_model=UploadResponse)
 async def bulk_upload(
     file: UploadFile = File(...),
@@ -242,7 +262,9 @@ async def bulk_upload(
         file.file.seek(0)
         raw = await file.read()
         file.file.seek(0)
-        row_count = raw.count(b"\n")  # fast approximation (header not counted)
+        # Fast approximation: lines, less the header. The last line may or may not
+        # end with a newline.
+        row_count = max(0, raw.count(b"\n") + (not raw.endswith(b"\n")) - 1)
 
         if not reviews_unlimited(plan):
             logger.info(f"📝 Review count check: {row_count:,} rows | limit={limits['max_reviews']:,}")
@@ -309,9 +331,18 @@ async def bulk_upload(
                 str(file_path)
             )
             logger.info(f"🔄 Shadow deployment scheduled for upload {upload.id}")
-        
+
+        # The processing above starts after this returns and runs for minutes, and
+        # FastAPI closes these sessions only once it has finished. Give both
+        # database connections back now instead of holding them all that time.
+        upload_id = upload.id
+        user_session = object_session(user)
+        session.close()
+        if user_session is not None:
+            user_session.close()
+
         return UploadResponse(
-            upload_id=upload.id,
+            upload_id=upload_id,
             status="pending",
             message=f"Upload created successfully. Processing will start shortly."
         )
@@ -695,7 +726,8 @@ class SeverityExplanationResponse(BaseModel):
 async def get_severity_explanation(
     upload_id: int,
     severity: str,
-    session: Session = Depends(get_db_session)
+    session: Session = Depends(get_db_session),
+    user: Profile = Depends(get_current_user),
 ):
     """
     Return the pre-generated AI explanation for one severity category of an upload.
@@ -708,6 +740,8 @@ async def get_severity_explanation(
 
     if severity not in ("critical", "high", "medium", "low"):
         raise HTTPException(status_code=400, detail="severity must be critical / high / medium / low")
+
+    _own_upload(session, upload_id, user)
 
     # 1. DB — authoritative, survives server restarts
     row = session.exec(
@@ -749,7 +783,8 @@ class ClusterExplainResponse(BaseModel):
 @router.get("/clusters/{cluster_id}/explain", response_model=ClusterExplainResponse)
 async def explain_cluster(
     cluster_id: int,
-    session: Session = Depends(get_db_session)
+    session: Session = Depends(get_db_session),
+    user: Profile = Depends(get_current_user),
 ):
     """
     Generate an AI explanation for a cluster by reading its sample reviews.
@@ -757,9 +792,7 @@ async def explain_cluster(
     """
     from app.services.llm_service import get_llm_service
 
-    cluster = session.get(Cluster, cluster_id)
-    if not cluster:
-        raise HTTPException(status_code=404, detail="Cluster not found")
+    cluster = _own_cluster(session, cluster_id, user)
 
     MAX_REVIEWS = 25
     raw_reviews: list = cluster.sample_reviews or []
@@ -837,7 +870,8 @@ class PlaygroundResponse(BaseModel):
 async def playground_run(
     cluster_id: int,
     payload: PlaygroundRequest,
-    session: Session = Depends(get_db_session)
+    session: Session = Depends(get_db_session),
+    user: Profile = Depends(get_current_user),
 ):
     """
     Live prompt experimentation for the AI Debug Center. Always calls the
@@ -851,9 +885,7 @@ async def playground_run(
     applied for real. Nothing here is written back to the cluster's stored
     rca_hypothesis/ai_metadata, so it's safe to experiment freely.
     """
-    cluster = session.get(Cluster, cluster_id)
-    if not cluster:
-        raise HTTPException(status_code=404, detail="Cluster not found")
+    _own_cluster(session, cluster_id, user)
 
     if not payload.prompt or not payload.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt cannot be empty")
@@ -882,7 +914,8 @@ async def playground_run(
 @router.get("/clusters/{cluster_id}", response_model=ClusterDetailResponse)
 async def get_cluster_details(
     cluster_id: int,
-    session: Session = Depends(get_db_session)
+    session: Session = Depends(get_db_session),
+    user: Profile = Depends(get_current_user),
 ):
     """
     Get detailed information about a cluster including full sample reviews.
@@ -895,10 +928,7 @@ async def get_cluster_details(
         ClusterDetailResponse with full reviews
     """
     try:
-        # Get cluster with timeout protection
-        cluster = session.get(Cluster, cluster_id)
-        if not cluster:
-            raise HTTPException(status_code=404, detail="Cluster not found")
+        cluster = _own_cluster(session, cluster_id, user)
         
         # Build response with safe field access
         return ClusterDetailResponse(

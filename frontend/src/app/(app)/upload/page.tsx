@@ -72,7 +72,7 @@ const STAGES = [
   {
     max: 55,
     label: "Understanding what's being said",
-    detail: "Every review is embedded locally on this server — no data leaves for this step.",
+    detail: "Each review is turned into numbers that capture its meaning, so similar complaints sit close together.",
     icon: Brain,
   },
   {
@@ -438,8 +438,8 @@ export default function UploadPage() {
                 </div>
                 <div className="text-center">
                   <div className="text-2xl font-bold text-orange-400">
-                    {progress.total_reviews
-                      ? (progress.total_reviews - (progress.filtered_noise || 0)).toLocaleString()
+                    {progress.total_reviews && progress.filtered_noise != null
+                      ? (progress.total_reviews - progress.filtered_noise).toLocaleString()
                       : "—"}
                   </div>
                   <div className="text-xs text-neutral-500">Kept</div>

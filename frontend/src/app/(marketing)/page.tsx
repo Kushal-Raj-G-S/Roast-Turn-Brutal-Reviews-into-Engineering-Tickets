@@ -13,7 +13,7 @@ import { ArrowRight, Zap, Brain, Target, Layers, Sparkles, Shield } from "lucide
 import { GoogleIcon, GithubIcon } from "@/components/ui/BrandIcons";
 import { SpotlightCard } from "@/components/ui";
 import { PipelineScrollWorld } from "@/components/landing/PipelineScrollWorld";
-import { supabase } from "@/lib/supabase/client";
+import { GITHUB_LOGIN_ENABLED, supabase } from "@/lib/supabase/client";
 import { useRouter } from "next/navigation";
 
 const features = [
@@ -217,14 +217,14 @@ export default function MarketingPage() {
                     <GoogleIcon className="w-5 h-5" />
                     Sign in with Google
                   </button>
-                  <button
+                  {GITHUB_LOGIN_ENABLED && <button
                     onClick={handleGithubSignIn}
                     disabled={isLoading}
                     className="group flex items-center gap-3 px-10 py-5 rounded-full bg-neutral-800 border border-white/10 text-white font-bold hover:bg-neutral-700 transition-all duration-300 font-display text-sm tracking-wider disabled:opacity-50"
                   >
                     <GithubIcon className="w-5 h-5" />
                     Sign in with GitHub
-                  </button>
+                  </button>}
                 </>
               )}
             </div>

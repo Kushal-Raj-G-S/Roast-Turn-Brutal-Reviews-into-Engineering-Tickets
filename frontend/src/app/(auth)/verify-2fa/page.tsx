@@ -10,12 +10,18 @@
 
 import { motion } from "framer-motion";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ShieldCheck, Loader2, AlertCircle } from "lucide-react";
+import { safeNext } from "@/lib/safe-next";
 import { supabase } from "@/lib/supabase/client";
 
-export default function Verify2FAPage() {
+export default function Verify2FAPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ next?: string }>;
+}) {
+  const next = safeNext(use(searchParams).next);
   const router = useRouter();
   const [factorId, setFactorId] = useState<string | null>(null);
   const [code, setCode] = useState("");
@@ -68,7 +74,7 @@ export default function Verify2FAPage() {
 
     // Full navigation (not router.push) so the middleware re-evaluates the
     // session server-side with the now-elevated aal2 cookie.
-    window.location.href = "/dashboard";
+    window.location.href = next;
   };
 
   const handleSignOut = async () => {

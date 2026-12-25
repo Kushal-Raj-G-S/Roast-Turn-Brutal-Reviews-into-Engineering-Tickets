@@ -1,7 +1,8 @@
 /**
  * Authentication API Route - Callback Handler
  * ============================================
- * Handles OAuth callbacks from Google and GitHub
+ * Handles OAuth callbacks from Google and GitHub, and the links in the
+ * confirm-your-email and reset-your-password emails
  */
 
 import { createServerClient } from '@supabase/ssr';
@@ -31,9 +32,15 @@ export async function GET(request: NextRequest) {
         },
       }
     );
-    await supabase.auth.exchangeCodeForSession(code);
+    const { data, error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) {
+      // The type only knows about sign-ins, but a reset link reports "recovery"
+      const { redirectType } = data as { redirectType?: string | null };
+      const next = redirectType === 'recovery' ? '/reset-password' : '/dashboard';
+      return NextResponse.redirect(new URL(next, request.url));
+    }
   }
 
-  // Redirect to dashboard after successful login
-  return NextResponse.redirect(new URL('/dashboard', request.url));
+  // Expired or already used, or opened in a different browser
+  return NextResponse.redirect(new URL('/login?error=link', request.url));
 }
