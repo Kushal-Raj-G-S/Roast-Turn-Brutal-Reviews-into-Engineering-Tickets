@@ -20,7 +20,7 @@ Two-tier design that deliberately avoided `torch` entirely:
 ### New
 Re-architected to a **multi-tier embedding pipeline** with premium hosted NVIDIA API support, local ONNX int8 CPU acceleration, and per-batch TF-IDF fallback:
 
-- **Tier 0 (Premium Hosted NVIDIA API):** Activated when `EMBEDDING_BACKEND=nvidia` is set and `NVIDIA_EMBED_API_KEYS` is present. Uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) targeting 1B-parameter embedding models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`).
+- **Tier 0 (Premium Hosted NVIDIA API):** Activated when `EMBEDDING_BACKEND=nvidia` is set and `NVIDIA_EMBED_API_KEYS` is present. Uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) targeting 1B-parameter embedding models (`nvidia/nemotron-3.5-embed-1b`).
   - **Key Rotation**: Round-robins across comma-separated keys in `NVIDIA_EMBED_API_KEYS` to spread traffic across accounts and prevent 429 rate limit errors.
   - **Model Fallback**: Automatically tries fallback models if an endpoint returns HTTP 429, 503, or 410 EOL.
   - **Async Loop Safety ([`_run_coro_blocking`](backend/app/services/bulk_embedding.py#L90-L113))**: Executes async embedding calls on a dedicated thread-pool worker when invoked inside FastAPI's running event loop, eliminating nested loop crashes.
@@ -892,7 +892,7 @@ The user added the DKIM/SPF/DMARC DNS records Resend's dashboard specified for `
 
 | Concern | Old | New |
 |---|---|---|
-| Embeddings | HF Inference API (network) by default | Multi-tier: Tier-0 Hosted NVIDIA API (nemotron-3-embed-1b, key rotation) · Tier-1 Local ONNX int8 MiniLM (AVX2) · Tier-2 HF API · Tier-3 per-batch TF-IDF |
+| Embeddings | HF Inference API (network) by default | Multi-tier: Tier-0 Hosted NVIDIA API (nemotron-3.5-embed-1b, key rotation) · Tier-1 Local ONNX int8 MiniLM (AVX2) · Tier-2 HF API · Tier-3 per-batch TF-IDF |
 | Similarity search | Always exact FAISS flat index | Exact below 100k reviews (`IndexFlatIP`), HNSW approximate above (`IndexHNSWFlat`) |
 | LLM provider | A4F → Groq cascading fallback, 9 models, 2 circuit breakers | Verified NVIDIA NIM (`nvidia/nemotron-3-super-120b-a12b`), rate-limited to 35 req/60s |
 | RCA generation | Single LLM call, free-text markdown | 5-node LangGraph agent: retrieve → hypothesize → critique → finalize (Instructor schema-validated) |

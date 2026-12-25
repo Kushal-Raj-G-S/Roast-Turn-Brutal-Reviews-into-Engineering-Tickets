@@ -53,7 +53,7 @@ At a user level, the product does the following:
 
 ### AI / ML / Data
 
-- **Tier 0 (Hosted NVIDIA API)**: `NvidiaEmbeddingProvider` with key rotation (`NVIDIA_EMBED_API_KEYS`), model fallback (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`), and `_run_coro_blocking` thread-pool safety wrapper
+- **Tier 0 (Hosted NVIDIA API)**: `NvidiaEmbeddingProvider` with key rotation (`NVIDIA_EMBED_API_KEYS`), model fallback (`nvidia/nemotron-3.5-embed-1b`), and `_run_coro_blocking` thread-pool safety wrapper
 - **Tier 1 (Local ONNX int8)**: CPU-optimized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) with PyTorch fallback
 - **Tier 2 (HF Inference API)** & **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback
 - **NVIDIA NIM OpenAI-compatible API**: RCA generation, Instructor function-calling, and AI Debug Center Playground
@@ -371,7 +371,7 @@ The code also preserves negative reviews even if they contain otherwise positive
 The processor first normalizes text (`re.sub(r"\s+", " ", text.strip().lower())`) and extracts unique texts via `np.unique(..., return_inverse=True)`. Only unique reviews are embedded, and embeddings are re-expanded using inverse indices, eliminating redundant computation on repeated reviews.
 
 The kept reviews are embedded using the multi-tier embedding backend:
-- **Tier 0 (Hosted NVIDIA API)**: `EMBEDDING_BACKEND=nvidia` uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) with 1B models (`nvidia/nemotron-3-embed-1b`), multi-key rotation (`NVIDIA_EMBED_API_KEYS`), and `_run_coro_blocking` thread-pool safety.
+- **Tier 0 (Hosted NVIDIA API)**: `EMBEDDING_BACKEND=nvidia` uses `NvidiaEmbeddingProvider` ([`backend/src/infrastructure/embeddings/providers.py`](backend/src/infrastructure/embeddings/providers.py)) with 1B models (`nvidia/nemotron-3.5-embed-1b`), multi-key rotation (`NVIDIA_EMBED_API_KEYS`), and `_run_coro_blocking` thread-pool safety.
 - **Tier 1 (Local ONNX int8)**: Pre-quantized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) running on CPU with AVX2 acceleration and PyTorch fallback.
 - **Tier 2 (HF Inference API)**: Hosted MiniLM via HuggingFace API if `EMBEDDING_BACKEND=hf_api`.
 - **Tier 3 (Per-batch TF-IDF + SVD)**: Fitted fresh per-batch to guarantee zero vocabulary leakage between uploads.
@@ -402,7 +402,7 @@ The embedding system operates on a robust 4-tier hierarchy:
 
 #### Tier 0: Hosted NVIDIA API (`NvidiaEmbeddingProvider`)
 - Set `EMBEDDING_BACKEND=nvidia` and configure `NVIDIA_EMBED_API_KEYS`
-- Targets 1B parameter embedding models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`)
+- Targets 1B parameter embedding models (`nvidia/nemotron-3.5-embed-1b`)
 - Multi-key round-robin rotation multiplies account rate-limit headroom
 - Handles model fallback on HTTP 429, 503, or 410 EOL
 - Runs asynchronously on a dedicated worker thread via `_run_coro_blocking` to prevent event-loop clashes in FastAPI
@@ -434,7 +434,7 @@ The embedding system operates on a robust 4-tier hierarchy:
 The AI text generation path routes through NVIDIA NIM via the official `openai` SDK's `AsyncOpenAI` client.
 
 Key capabilities:
-- **Verified Working Model**: Defaults to `nvidia/nemotron-3-super-120b-a12b` (`NVIDIA_MODEL`), chosen because it reliably supports Instructor native tool-calling/structured schemas and plain prompt generation without 410 EOL errors.
+- **Model chain**: `NVIDIA_MODEL` (default `nvidia/nemotron-3.5-super-vl-120b-a12b`), then `NVIDIA_FALLBACK_MODELS` in order. A model that is retired, times out or returns nothing is replaced by the next one and skipped for a while. Shared by plain generation, structured RCA and RAGAS (`llm_models.py`).
 - **Shared Sliding-Window Self-Throttling**: Enforces a strict 35 req/60s limit across the process singleton (`get_llm_service()`), keeping all concurrent calls safely under NVIDIA's 40 req/min account limit.
 - **Client-Side Timeout**: Strict 15-second timeout (`self.timeout = 15.0`) passed directly into `AsyncOpenAI`, preventing hung model IDs from blocking requests.
 - **Prompt Persona Instructions**: Supports 16+ model family persona styles (`persona_label`) for the AI Debug Center playground (DeepSeek reasoning, Mistral terse, Gemma hedged, OpenAI direct, etc.) without hitting uninvokable model IDs.

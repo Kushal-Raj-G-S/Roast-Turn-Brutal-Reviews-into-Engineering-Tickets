@@ -14,8 +14,13 @@
 # ---------- builder ----------
 FROM python:3.13-slim AS builder
 
+# uv, not pip: on a slow connection pip's resolver fails after many minutes with
+# a misleading "conflicting dependencies" error.
 ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_NO_CACHE=1 \
+    UV_HTTP_TIMEOUT=120 \
+    VIRTUAL_ENV=/opt/venv
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential \
@@ -48,19 +53,27 @@ ENV PATH="/opt/venv/bin:$PATH"
 # LITE=1 builds WITHOUT torch / sentence-transformers / optimum. That drops
 # ~400MB of resident RAM (verified: 487MB -> 219MB app import), which is what
 # lets the whole app run on a 512MB dyno. Embeddings then run via the NVIDIA
-# hosted API (set EMBEDDING_PROVIDER=nvidia) instead of a local model —
-# providers.py's `try: import sentence_transformers` simply falls to None.
+# hosted API (set EMBEDDING_PROVIDER=nvidia), falling back to the small model
+# below, which needs only onnxruntime.
 # LITE=0 (default) keeps the local-model stack for a bigger box.
 ARG LITE=0
-COPY requirements.txt .
-RUN pip install --upgrade pip \
+COPY requirements.txt constraints.txt ./
+RUN pip install uv \
     && if [ "$LITE" = "1" ]; then \
         grep -viE '^(torch|sentence-transformers|optimum)([><=~!\[]|$)' requirements.txt > requirements-runtime.txt \
-        && pip install --no-cache-dir -r requirements-runtime.txt ; \
+        && uv pip install -r requirements-runtime.txt -c constraints.txt ; \
     else \
-        pip install --no-cache-dir "torch>=2.9.0" --index-url https://download.pytorch.org/whl/cpu \
-        && pip install --no-cache-dir -r requirements.txt ; \
+        uv pip install "torch>=2.9.0" --index-url https://download.pytorch.org/whl/cpu \
+        && uv pip install -r requirements.txt -c constraints.txt ; \
     fi
+
+# The local embedding model (17 MB), used when the hosted one is unavailable.
+# Pinned and checksummed: https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2
+RUN mkdir /opt/minilm && cd /opt/minilm \
+    && url=https://huggingface.co/sentence-transformers/paraphrase-MiniLM-L3-v2/resolve/4ca70771034acceecb2e72475f72050fcdde4ddc \
+    && python -c "import sys, urllib.request as u; [u.urlretrieve(a, b) for a, b in zip(sys.argv[1::2], sys.argv[2::2])]" \
+        "$url/onnx/model_quint8_avx2.onnx" model.onnx "$url/tokenizer.json" tokenizer.json \
+    && echo "7b411e18f5974428b388be5667cf76d57c2a52968e1d6b0153a30a8ccfb34204  model.onnx" | sha256sum -c -
 
 # ---------- runtime ----------
 FROM python:3.13-slim AS runtime
@@ -72,6 +85,7 @@ ENV PYTHONUNBUFFERED=1 \
     # path so it can be backed by a volume instead of re-downloading the
     # model on every pod start.
     HF_HOME=/home/roast/.cache/huggingface \
+    LOCAL_EMBEDDING_DIR=/opt/minilm \
     TRANSFORMERS_CACHE=/home/roast/.cache/huggingface
 
 # libgomp1 is required at runtime by torch/onnxruntime; curl is for the
@@ -83,6 +97,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && useradd --create-home --shell /bin/bash --uid 10001 roast
 
 COPY --from=builder /opt/venv /opt/venv
+COPY --from=builder /opt/minilm /opt/minilm
 
 WORKDIR /app
 COPY --chown=roast:roast . .
@@ -107,4 +122,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
 # listen on it (Heroku R10). Locally $PORT is unset, so we fall back to
 # 8000. Shell form is required so ${PORT} actually expands — exec form
 # would pass the literal string "$PORT" to uvicorn.
-CMD uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1
+# `exec` replaces that shell, so uvicorn itself gets SIGTERM and can shut down
+# cleanly instead of being killed when the grace period runs out.
+CMD exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1

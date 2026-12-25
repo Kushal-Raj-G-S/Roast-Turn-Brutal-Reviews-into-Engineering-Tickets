@@ -1,0 +1,63 @@
+# Supabase's own auth server on the throwaway database, so sign-up and login work
+# without touching the real project. nginx adds the /auth/v1 path that
+# Supabase's gateway normally provides.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: supabase-auth
+spec:
+  selector:
+    matchLabels: {app: supabase-auth}
+  template:
+    metadata:
+      labels: {app: supabase-auth}
+    spec:
+      containers:
+        - name: auth
+          image: supabase/gotrue:v2.189.0
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: roast-backend-secrets, key: POSTGRES_PASSWORD}
+            - name: GOTRUE_JWT_SECRET
+              valueFrom:
+                secretKeyRef: {name: roast-backend-secrets, key: AUTH_JWT_SECRET}
+            - {name: DATABASE_URL, value: "postgres://roast:$(POSTGRES_PASSWORD)@postgres:6543/roast?search_path=auth"}
+            - {name: GOTRUE_DB_DRIVER, value: postgres}
+            - {name: GOTRUE_API_HOST, value: 0.0.0.0}
+            - {name: PORT, value: "9999"}
+            - {name: API_EXTERNAL_URL, value: http://supabase-auth}
+            - {name: GOTRUE_SITE_URL, value: http://localhost:3000}
+            - {name: GOTRUE_JWT_AUD, value: authenticated}
+            - {name: GOTRUE_JWT_DEFAULT_GROUP_NAME, value: authenticated}
+            - {name: GOTRUE_MAILER_AUTOCONFIRM, value: "true"}   # no email server here
+          readinessProbe:
+            httpGet: {path: /health, port: 9999}
+            periodSeconds: 5
+        - name: gateway
+          image: nginx:1.29-alpine
+          ports: [{containerPort: 80}]
+          volumeMounts:
+            - {name: gateway, mountPath: /etc/nginx/conf.d}
+      volumes:
+        - name: gateway
+          configMap: {name: supabase-auth-gateway}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: supabase-auth
+spec:
+  selector: {app: supabase-auth}
+  ports: [{port: 80}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: supabase-auth-gateway
+data:
+  default.conf: |
+    server {
+      listen 80;
+      location /auth/v1/ { proxy_pass http://127.0.0.1:9999/; }
+    }

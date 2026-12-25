@@ -1,0 +1,42 @@
+# Throwaway database, so a local cluster never touches production data.
+# No volume: the data is gone when the pod is.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+spec:
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          env:
+            - {name: POSTGRES_USER, value: roast}
+            - {name: POSTGRES_DB, value: roast}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: roast-backend-secrets, key: POSTGRES_PASSWORD}
+          ports: [{containerPort: 5432}]
+          readinessProbe:
+            # Over TCP: the socket is already open while schema.sql is still running.
+            exec: {command: [pg_isready, -U, roast, -h, localhost]}
+            periodSeconds: 5
+          volumeMounts:
+            - {name: schema, mountPath: /docker-entrypoint-initdb.d}
+      volumes:
+        - name: schema
+          configMap: {name: postgres-schema}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+spec:
+  selector: {app: postgres}
+  ports:
+    # The app rewrites :5432 to :6543 (Supabase's pooler port).
+    - {name: pooler, port: 6543, targetPort: 5432}

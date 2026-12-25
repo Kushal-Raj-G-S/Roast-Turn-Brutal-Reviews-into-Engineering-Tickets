@@ -21,4 +21,6 @@ data:
   KAFKA_SASL_MECHANISM: "SCRAM-SHA-256"
 
   PIPELINE_VERSION: "v1"
+  # The weekly-digest CronJob sends it; every replica would otherwise.
+  ENABLE_DIGEST_SCHEDULER: "false"
   FRONTEND_URL: "https://roast.systems"

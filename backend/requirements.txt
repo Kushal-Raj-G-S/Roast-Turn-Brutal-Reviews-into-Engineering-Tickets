@@ -15,7 +15,7 @@ openai>=2.54.0,<3.0.0
 
 # Data Processing
 pandas>=3.0.0
-numpy>=2.5.0
+numpy==2.5.2  # must match mlops/requirements.txt
 
 # Embeddings — free, open-source, local (no API key, no per-request cost)
 # Tier-0: sentence-transformers (real transformer embeddings, CPU-only build)
@@ -23,6 +23,8 @@ numpy>=2.5.0
 # Tier-2: sklearn TF-IDF+SVD fallback (if neither of the above is available)
 sentence-transformers>=5.1.0
 torch>=2.9.0
+onnxruntime>=1.27.0             # runs the local embedding model on the torch-free LITE build
+tokenizers>=0.22.0              # same
 optimum[onnxruntime]>=1.23.0   # ONNX int8-quantized inference — ~20-25% faster embedding on CPU than plain torch, verified by benchmark
 
 # Agentic RCA stack — all free / open-source, no paid API required
@@ -53,7 +55,7 @@ alembic>=1.19.0
 sqlmodel>=0.0.39  # SQLModel for type-safe ORM with Pydantic
 
 # ML/Clustering
-scikit-learn>=1.9.0  # For NearestNeighbors clustering
+scikit-learn==1.9.0  # clustering, and the served model: must match mlops/requirements.txt
 faiss-cpu>=1.15.0    # Facebook AI Similarity Search (CPU build)
 
 # Authentication & Security

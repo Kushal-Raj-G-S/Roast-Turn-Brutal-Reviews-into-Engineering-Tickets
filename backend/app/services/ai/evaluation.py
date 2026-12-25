@@ -16,19 +16,22 @@ import logging
 import os
 from typing import Optional
 
+from app.services.llm_models import call_with_fallback
+
 logger = logging.getLogger(__name__)
 
 NVIDIA_API_URL = os.getenv("NVIDIA_API_URL", "https://integrate.api.nvidia.com/v1")
-# See llm_service.py for why this default changed -- the old one is EOL'd.
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "poolside/laguna-xs-2.1")
+# Per LLM request; one evaluation makes several.
+TIMEOUT_SECONDS = 90.0
 
-_faithfulness = None
-_answer_relevancy = None
+# One (faithfulness, answer_relevancy) pair per model.
+_metrics: dict[str, tuple] = {}
+_embeddings = None
 
 
-def _get_metrics():
-    global _faithfulness, _answer_relevancy
-    if _faithfulness is None or _answer_relevancy is None:
+def _get_metrics(model: str) -> tuple:
+    global _embeddings
+    if model not in _metrics:
         import instructor
         from openai import AsyncOpenAI
         from ragas.llms import InstructorLLM
@@ -37,9 +40,11 @@ def _get_metrics():
         from ragas.metrics.collections import Faithfulness, AnswerRelevancy
 
         api_key = os.getenv("NVIDIA_API_KEY")
-        raw_client = AsyncOpenAI(base_url=NVIDIA_API_URL, api_key=api_key)
-        # MD_JSON (parse JSON out of the reply text), not TOOLS: the current
-        # model (poolside/laguna-xs-2.1) answers RAGAS's claim-decomposition and
+        raw_client = AsyncOpenAI(
+            base_url=NVIDIA_API_URL, api_key=api_key, timeout=TIMEOUT_SECONDS, max_retries=0
+        )
+        # MD_JSON (parse JSON out of the reply text), not TOOLS:
+        # poolside/laguna-xs-2.1 answers RAGAS's claim-decomposition and
         # verdict calls with the correct JSON as plain content and no tool_call,
         # so TOOLS mode raised "No tool calls found" on every call and
         # faithfulness was never scored.
@@ -64,19 +69,22 @@ def _get_metrics():
         # against the exact cluster that failed). Raised further.
         ragas_llm = InstructorLLM(
             client=instructor_client,
-            model=NVIDIA_MODEL,
+            model=model,
             provider="openai",
             model_args=InstructorModelArgs(max_tokens=8000),
         )
-        ragas_embeddings = HuggingFaceEmbeddings(
-            model="sentence-transformers/all-MiniLM-L6-v2", device="cpu"
+        if _embeddings is None:
+            _embeddings = HuggingFaceEmbeddings(
+                model="sentence-transformers/all-MiniLM-L6-v2", device="cpu"
+            )
+
+        _metrics[model] = (
+            Faithfulness(llm=ragas_llm),
+            AnswerRelevancy(llm=ragas_llm, embeddings=_embeddings),
         )
+        logger.info(f"✅ RAGAS evaluators initialized ({model} + local embeddings)")
 
-        _faithfulness = Faithfulness(llm=ragas_llm)
-        _answer_relevancy = AnswerRelevancy(llm=ragas_llm, embeddings=ragas_embeddings)
-        logger.info("✅ RAGAS evaluators initialized (NVIDIA LLM + local embeddings)")
-
-    return _faithfulness, _answer_relevancy
+    return _metrics[model]
 
 
 async def _generate_score_reasoning(
@@ -139,20 +147,20 @@ async def evaluate_rca(
         return None
 
     try:
-        faithfulness, answer_relevancy = _get_metrics()
+        async def score(model: str) -> tuple[float, float]:
+            faithfulness, answer_relevancy = _get_metrics(model)
+            faithfulness_result = await faithfulness.ascore(
+                user_input=issue_title,
+                response=hypothesis_text,
+                retrieved_contexts=review_contexts,
+            )
+            relevancy_result = await answer_relevancy.ascore(
+                user_input=issue_title,
+                response=hypothesis_text,
+            )
+            return round(float(faithfulness_result.value), 3), round(float(relevancy_result.value), 3)
 
-        faithfulness_result = await faithfulness.ascore(
-            user_input=issue_title,
-            response=hypothesis_text,
-            retrieved_contexts=review_contexts,
-        )
-        relevancy_result = await answer_relevancy.ascore(
-            user_input=issue_title,
-            response=hypothesis_text,
-        )
-
-        faithfulness_score = round(float(faithfulness_result.value), 3)
-        relevancy_score = round(float(relevancy_result.value), 3)
+        (faithfulness_score, relevancy_score), _ = await call_with_fallback(score)
 
         reasoning = await _generate_score_reasoning(
             issue_title, hypothesis_text, review_contexts, faithfulness_score, relevancy_score

@@ -841,7 +841,7 @@ async def playground_run(
 ):
     """
     Live prompt experimentation for the AI Debug Center. Always calls the
-    one configured, verified-fast NVIDIA model (never `payload.model`
+    configured NVIDIA model or its fallbacks (never `payload.model`
     directly) -- most model ids on NVIDIA's public catalog aren't actually
     invokable on every account/key, and routing real requests to a picked
     id meant every "model swap" risked a 404/410 or a long hang instead of
@@ -864,7 +864,7 @@ async def playground_run(
 
     from app.services.llm_service import get_llm_service
     llm = get_llm_service()
-    output = await llm.generate(
+    output, model_used = await llm.generate_with_model(
         payload.prompt,
         max_tokens=max_tokens,
         temperature=temperature,
@@ -873,7 +873,7 @@ async def playground_run(
 
     return PlaygroundResponse(
         output=output.strip(),
-        model_used=llm.model,
+        model_used=model_used,
         persona_used=persona,
         temperature_used=temperature,
     )

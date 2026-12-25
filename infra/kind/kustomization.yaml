@@ -1,0 +1,51 @@
+# Roast on a laptop cluster (kind). Start it with infra/kind/up.ps1.
+# Reuses the GKE manifests and changes only what a laptop needs.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: roast
+resources:
+  - namespace.yaml
+  - ../../k8s
+  - ../monitoring
+  - postgres.yaml
+  - auth.yaml
+  - monitoring.yaml
+images:
+  - name: gcr.io/PROJECT_ID/roast-backend
+    newName: roast-backend
+    newTag: v1
+configMapGenerator:
+  - name: roast-backend-config
+    literals:
+      # Empty: no Google Cloud here. The keys must exist for the base manifest.
+      - GCP_PROJECT_ID=
+      - GCS_STAGING_BUCKET=
+      - EVENT_BUS_BACKEND=memory
+      - EMBEDDING_PROVIDER=nvidia
+      - EMBEDDING_BACKEND=nvidia
+      - ENABLE_MODEL_SERVING=true
+      - ENABLE_DIGEST_SCHEDULER=false
+      # The auth server in auth.yaml, never the real project. It ignores the key.
+      - SUPABASE_URL=http://supabase-auth
+      - SUPABASE_ANON_KEY=local.placeholder.key
+  - name: postgres-schema
+    files:
+      - schema.sql
+patches:
+  - target: {kind: ServiceAccount, name: roast-backend}
+    patch: |
+      - op: remove
+        path: /metadata/annotations
+  - target: {kind: Deployment, name: roast-backend}
+    patch: |
+      # The image is built with LITE=1 (no torch), as on Heroku.
+      - op: replace
+        path: /spec/template/spec/containers/0/resources
+        value:
+          requests: {cpu: 200m, memory: 400Mi}
+          limits: {memory: 1Gi}
+  - target: {kind: HorizontalPodAutoscaler, name: roast-backend-hpa}
+    patch: |
+      - op: replace
+        path: /spec/maxReplicas
+        value: 4

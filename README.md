@@ -27,7 +27,7 @@
   ### 🤖 AI Analysis Pipeline & Multi-Tier Embeddings
   - **Text dedup before embedding** — exact + normalized (case/whitespace-insensitive) duplicate reviews are embedded once and re-expanded, cutting redundant embedding work on large uploads
   - **Multi-tier embedding hierarchy**:
-    - **Tier 0 (Hosted NVIDIA API)** — `EMBEDDING_BACKEND=nvidia` uses NVIDIA's hosted 1B-param models (`nvidia/nemotron-3-embed-1b`, `nvidia/llama-nemotron-embed-vl-1b-v2`) via `NvidiaEmbeddingProvider` with multi-key round-robin rotation (`NVIDIA_EMBED_API_KEYS`), model fallback on HTTP 429/410, and async thread-pool loop safety.
+    - **Tier 0 (Hosted NVIDIA API)** — `EMBEDDING_BACKEND=nvidia` uses NVIDIA's hosted 1B-param models (`nvidia/nemotron-3.5-embed-1b`) via `NvidiaEmbeddingProvider` with multi-key round-robin rotation (`NVIDIA_EMBED_API_KEYS`), model fallback on HTTP 429/410, and async thread-pool loop safety.
     - **Tier 1 (Local ONNX int8)** — Default CPU path using pre-quantized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) with PyTorch fallback.
     - **Tier 2 (HF Inference API)** — Opt-in hosted MiniLM inference (`EMBEDDING_BACKEND=hf_api`).
     - **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback ensuring zero multi-process vocabulary contamination.
@@ -130,17 +130,17 @@
   | Layer | Tech |
   |---|---|
   | Backend | FastAPI · Python 3.13 · SQLModel · SQLAlchemy |
-  | Embeddings | **Tier 0:** Hosted NVIDIA API (`nvidia/nemotron-3-embed-1b`, multi-key rotation) · **Tier 1:** Local ONNX int8 `all-MiniLM-L6-v2` · **Tier 2:** HuggingFace API · **Tier 3:** sklearn TF-IDF + SVD |
+  | Embeddings | **Tier 0:** Hosted NVIDIA API (`nvidia/nemotron-3.5-embed-1b`, multi-key rotation) · **Tier 1:** Local ONNX int8 `paraphrase-MiniLM-L3-v2` (built into the image, runs without torch) · **Tier 2:** HuggingFace API · **Tier 3:** sklearn TF-IDF + SVD |
   | Agentic RCA | LangGraph (multi-step agent) · Instructor (schema-validated structured output) · RAGAS (Faithfulness / Answer Relevancy scoring) |
   | Retrieval / Memory | Qdrant (embedded, on-disk vector store) + BM25, fused with Reciprocal Rank Fusion, cross-encoder reranked |
   | Observability | Langfuse (optional) with local JSONL trace-log fallback |
-  | LLM | NVIDIA NIM (`nvidia/nemotron-3-super-120b-a12b`) via OpenAI-compatible SDK with sliding-window self-throttling |
+  | LLM | NVIDIA NIM (`nvidia/nemotron-3.5-super-vl-120b-a12b`, with two fallback models) via OpenAI-compatible SDK with sliding-window self-throttling |
   | Data Platform | Apache Kafka (ingest event bus & DLQ) · Apache Airflow (subprocesses, per-stage retries, GCS Parquet staging) · Google BigQuery (columnar OLAP sink) · dbt (issue_clusters_summary & regression marts) |
   | Notifications | Resend (transactional email & Monday weekly digest) · WebPush / VAPID (browser push) · Slack & Discord incoming webhooks |
   | Frontend | Next.js 16 (App Router) · React 19 · TypeScript · Tailwind CSS · Framer Motion |
   | Database | PostgreSQL (Supabase) with connection pool diagnostic monitoring (`/health/db`) |
   | Auth & Security | Supabase Auth (email / Google / GitHub OAuth) · 2FA · Active Session Tracking · GDPR Export & Delete |
-  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
+  | Infra & Deployment | **Running in production:** Heroku (backend container) · Vercel (frontend) · Supabase (DB + auth) — **Run locally:** Kubernetes manifests on a kind cluster (`infra/kind/up.ps1`) — **Written & CI-validated, not deployed:** GKE manifests (HPA/PDB/Workload Identity) · Terraform (BigQuery/GCS/IAM) · Docker Compose (self-host stack) |
 
   ---
 
@@ -247,8 +247,9 @@
   EMBEDDING_BACKEND      nvidia | torch | hf_api — default is local ONNX int8 MiniLM. Set to 'nvidia' for Tier-0 hosted embeddings.
   NVIDIA_EMBED_API_KEYS  Comma-separated API keys for Tier-0 NVIDIA hosted embeddings (enables round-robin key rotation)
   NVIDIA_EMBED_DIMENSION Dimension for NVIDIA hosted embeddings (default: 512)
-  NVIDIA_EMBED_MODELS    Models for NVIDIA hosted embeddings (default: nvidia/nemotron-3-embed-1b,nvidia/llama-nemotron-embed-vl-1b-v2)
-  NVIDIA_MODEL          Override the NVIDIA NIM LLM model (default: nvidia/nemotron-3-super-120b-a12b — chosen for Instructor tool-calling compat)
+  NVIDIA_EMBED_MODELS    Models for NVIDIA hosted embeddings (default: nvidia/nemotron-3.5-embed-1b)
+  NVIDIA_MODEL          Main LLM (default: nvidia/nemotron-3.5-super-vl-120b-a12b)
+  NVIDIA_FALLBACK_MODELS  Tried in order when the main LLM fails (default: nvidia/nemotron-3.5-lightning-30b-a3b,poolside/laguna-xs-2.1)
   HUGGINGFACE_API_KEY    Only used if EMBEDDING_BACKEND=hf_api is explicitly set
   SHADOW_V2_ENABLED      true to always run the v2 comparison pipeline (default: false)
   SHADOW_V2_SAMPLE_RATE  e.g. 0.1 to sample v2 on 1-in-10 uploads instead of all/none

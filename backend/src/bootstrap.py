@@ -8,6 +8,7 @@ import os
 import re
 from typing import Optional
 
+from app.services.bulk_embedding import _st_encode
 from src.infrastructure.dependency_injection import DependencyContainer, ServiceLifetime
 from src.infrastructure.messaging.event_bus import create_event_bus, EventBus
 from src.infrastructure.embeddings.providers import SentenceTransformerProvider, OpenAIEmbeddingProvider, NvidiaEmbeddingProvider
@@ -68,7 +69,7 @@ class ApplicationConfig:
     NVIDIA_EMBED_API_KEYS: str = os.getenv("NVIDIA_EMBED_API_KEYS", "") or os.getenv("NVIDIA_API_KEY", "")
     NVIDIA_EMBED_MODELS: str = os.getenv(
         "NVIDIA_EMBED_MODELS",
-        "nvidia/nemotron-3-embed-1b,nvidia/llama-nemotron-embed-vl-1b-v2",
+        "nvidia/nemotron-3.5-embed-1b",
     )
     NVIDIA_EMBED_DIMENSION: int = int(os.getenv("NVIDIA_EMBED_DIMENSION", "2048"))
     NVIDIA_EMBED_BATCH_SIZE: int = int(os.getenv("NVIDIA_EMBED_BATCH_SIZE", "100"))
@@ -138,6 +139,7 @@ def create_embedding_provider(config: ApplicationConfig) -> IEmbeddingProvider:
             api_batch_size=config.NVIDIA_EMBED_BATCH_SIZE,
             concurrency=config.NVIDIA_EMBED_CONCURRENCY,
             cache_enabled=config.CACHE_ENABLED,
+            fallback=_st_encode,
         )
     elif config.EMBEDDING_PROVIDER == "openai":
         if not config.OPENAI_API_KEY:

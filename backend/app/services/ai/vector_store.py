@@ -13,7 +13,6 @@ actual retrieved evidence instead of guessing from a single LLM call.
 """
 
 import logging
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
@@ -24,17 +23,9 @@ logger = logging.getLogger(__name__)
 
 _COLLECTION = "resolved_clusters"
 _QDRANT_PATH = "./qdrant_data"
-# Must equal the dimension of whichever embedder is active: 384 for the local
-# MiniLM / TF-IDF tiers, NVIDIA_EMBED_DIMENSION (512) when EMBEDDING_BACKEND=nvidia.
-# A hardcoded 384 here silently broke every index() once NVIDIA became the
-# default ("could not broadcast input array from shape (512,) into (384,)").
-_VECTOR_DIM = (
-    int(os.getenv("NVIDIA_EMBED_DIMENSION", "512"))
-    if os.getenv("EMBEDDING_BACKEND", "").strip().lower() == "nvidia"
-    else 384
-)
 
 _client: Optional[object] = None
+_client_dim: Optional[int] = None
 _embedder: Optional[EmbeddingBackend] = None
 _reranker: Optional[object] = None
 
@@ -43,31 +34,38 @@ def _tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]+", (text or "").lower())
 
 
-def _get_client():
-    """Lazily create the embedded (local, on-disk) Qdrant client."""
-    global _client
-    if _client is None:
-        from qdrant_client import QdrantClient
-        from qdrant_client.models import Distance, VectorParams
+def _get_client(dim: int):
+    """
+    The embedded (on-disk) Qdrant client, with a collection of dimension `dim`.
 
+    Pass the size of the vector in hand, not a configured one: the embedder can
+    fall back from NVIDIA (512) to the local model (384) at any time.
+    """
+    global _client, _client_dim
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import Distance, VectorParams
+
+    if _client is None:
         logger.info(f"🔧 Opening embedded Qdrant store at {_QDRANT_PATH}")
         _client = QdrantClient(path=_QDRANT_PATH)
+    if _client_dim != dim:
         existing = [c.name for c in _client.get_collections().collections]
         if _COLLECTION in existing:
             # Self-heal: a collection built at a different dimension can never
             # accept (or be searched with) vectors of the current one. It only
             # caches past RCAs, so recreating it is safe.
             have = _client.get_collection(_COLLECTION).config.params.vectors.size
-            if have != _VECTOR_DIM:
-                logger.warning(f"♻️ Qdrant '{_COLLECTION}' is {have}-dim but embedder is {_VECTOR_DIM}-dim — recreating")
+            if have != dim:
+                logger.warning(f"♻️ Qdrant '{_COLLECTION}' is {have}-dim but embedder is {dim}-dim — recreating")
                 _client.delete_collection(_COLLECTION)
                 existing = []
         if _COLLECTION not in existing:
             _client.create_collection(
                 collection_name=_COLLECTION,
-                vectors_config=VectorParams(size=_VECTOR_DIM, distance=Distance.COSINE),
+                vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
             )
             logger.info(f"✅ Created Qdrant collection '{_COLLECTION}'")
+        _client_dim = dim
     return _client
 
 
@@ -97,11 +95,9 @@ def index_cluster(cluster) -> None:
     try:
         from qdrant_client.models import PointStruct
 
-        client = _get_client()
-        embedder = _get_embedder()
-
         text = f"{cluster.title} {' '.join(cluster.keywords or [])}"
-        vector = embedder.encode_batch([text])[0].tolist()
+        vector = _get_embedder().encode_batch([text])[0].tolist()
+        client = _get_client(len(vector))
 
         client.upsert(
             collection_name=_COLLECTION,
@@ -163,8 +159,8 @@ def hybrid_search(query: str, top_k: int = 5, exclude_cluster_id: Optional[int] 
     try:
         from rank_bm25 import BM25Okapi
 
-        client = _get_client()
-        embedder = _get_embedder()
+        query_vector = _get_embedder().encode_batch([query])[0].tolist()
+        client = _get_client(len(query_vector))
 
         count = client.count(collection_name=_COLLECTION).count
         if count == 0:
@@ -187,7 +183,6 @@ def hybrid_search(query: str, top_k: int = 5, exclude_cluster_id: Optional[int] 
             return []
 
         # Dense search
-        query_vector = embedder.encode_batch([query])[0].tolist()
         dense_hits = client.query_points(
             collection_name=_COLLECTION,
             query=query_vector,

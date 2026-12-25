@@ -1,9 +1,8 @@
 """
 LLM service backed by NVIDIA's OpenAI-compatible endpoint.
 
-The rest of the backend keeps calling ``generate(prompt, max_tokens=...)``;
-this service now routes all analysis through the NVIDIA model configured in
-the environment.
+The rest of the backend calls ``generate(prompt, max_tokens=...)``. The primary
+model and its fallbacks come from ``llm_models``.
 """
 
 import asyncio
@@ -16,23 +15,14 @@ from typing import Optional
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+from app.services.llm_models import call_with_fallback, model_chain, request_options
+
 # Load environment variables
 load_dotenv()
 
 logger = logging.getLogger(__name__)
 
 NVIDIA_API_URL = os.getenv("NVIDIA_API_URL", "https://integrate.api.nvidia.com/v1")
-# meta/llama-3.1-8b-instruct reached end-of-life on NVIDIA's side on
-# 2026-08-26 and now 410s on every call. nemotron-3-super-120b-a12b is
-# verified (2026-08-27) to support both plain generation and Instructor
-# structured/tool-calling output on this account's catalog -- several other
-# candidates that answer fine (e.g. meta/llama-3.2-11b-vision-instruct)
-# return a non-OpenAI-compatible tool-call format Instructor can't parse, and
-# a "smaller/faster" alternative (nemotron-3.5-lightning-30b-a3b) was
-# measured SLOWER and less reliable in the full 5-step RCA agent pipeline
-# (64-118s per cluster, one outright truncation failure) than this one
-# (~15-45s per cluster once warm). See NEW_ARCHITECTURE_CHANGES.md.
-NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "poolside/laguna-xs-2.1")
 
 # Sentinel returned by generate() on total failure. Exposed as a constant so
 # callers can distinguish "the model actually said this" from "the call
@@ -104,7 +94,7 @@ class LLMService:
             raise ValueError("NVIDIA_API_KEY not found in environment variables")
 
         self.api_url = NVIDIA_API_URL
-        self.model = NVIDIA_MODEL
+        self.model = model_chain()[0]
         self.timeout = 15.0  # 15 second timeout per request
 
         # This was previously set but never actually passed to the client --
@@ -114,14 +104,8 @@ class LLMService:
         # Discovered while testing the debug-center playground against
         # several bad model ids: one hung the test script for minutes.
         #
-        # max_retries=0: the SDK client retries internally by default (its
-        # own default is 2), which nests INSIDE _call_nvidia_api's own
-        # 2-attempt retry loop below -- under real load (NVIDIA returning
-        # 503s during a heavy background RCA batch) the two retry layers
-        # stacked to 64s before a single test-stub click finally failed,
-        # instead of failing in a predictable ~30s. We already retry at our
-        # own layer with backoff; retrying at both layers only multiplies
-        # worst-case latency without adding real resilience.
+        # max_retries=0: the SDK's own retries would repeat a failing model
+        # several times before call_with_fallback could move to the next one.
         self.client = AsyncOpenAI(base_url=self.api_url, api_key=self.api_key, timeout=self.timeout, max_retries=0)
 
         # NVIDIA's free-tier account limit is 40 requests/min (confirmed by
@@ -135,7 +119,7 @@ class LLMService:
         self.request_timestamps: deque[float] = deque()
         self._rate_limit_lock = asyncio.Lock()
 
-        logger.info(f"LLM Service initialized with NVIDIA model {self.model}")
+        logger.info(f"LLM Service initialized, model order: {' -> '.join(model_chain())}")
         logger.info(f"Rate limit: {self.rate_limit} requests per {self.rate_window}s")
     
     async def _wait_for_rate_limit(self):
@@ -178,56 +162,47 @@ class LLMService:
         temperature: Optional[float] = None,
         persona_label: Optional[str] = None,
     ) -> str:
-        """
-        Generic text generation through the NVIDIA model.
-        Returns the raw string response, or a fallback message on total failure.
-        `temperature` genuinely changes sampling. `model` genuinely changes
-        which model is actually called -- use with care: most model ids on
-        NVIDIA's public catalog are NOT invokable on every account/key (an
-        earlier version of the debug-center playground called `model=`
-        directly with 19 "popular" ids and 16 of them 404/410'd or hung,
-        wasting real time on every single run). `persona_label` is the safe
-        alternative for a UI that wants to offer many "model" choices without
-        that risk: it never touches the real API `model` field, it only
-        flavors the system prompt so the one real (fast, verified) model
-        writes in a different voice per label.
-        """
-        await self._wait_for_rate_limit()
-        try:
-            response = await self._call_nvidia_api(
-                prompt, max_tokens, model=model, temperature=temperature, persona_label=persona_label
-            )
-            if response:
-                return response
-        except Exception as e:
-            logger.warning(f"generate() NVIDIA call failed on {model or self.model}: {e}")
+        """Generated text, or FALLBACK_MESSAGE if every model failed."""
+        text, _ = await self.generate_with_model(prompt, max_tokens, model, temperature, persona_label)
+        return text
 
-        logger.error("❌ NVIDIA model failed")
-        return FALLBACK_MESSAGE
-
-    async def _call_nvidia_api(
+    async def generate_with_model(
         self,
         prompt: str,
         max_tokens: int = 600,
         model: Optional[str] = None,
         temperature: Optional[float] = None,
         persona_label: Optional[str] = None,
+    ) -> tuple[str, str]:
+        """
+        Like generate(), but also returns which model answered.
+
+        `model` pins one exact model and disables the fallbacks. Many ids in
+        NVIDIA's catalog are not callable on every account, so a UI offering
+        "model" choices should pass `persona_label` instead: it only changes
+        the writing style asked for in the system prompt.
+        """
+        async def call(name: str) -> Optional[str]:
+            await self._wait_for_rate_limit()
+            return await self._call_nvidia_api(prompt, max_tokens, name, temperature, persona_label)
+
+        try:
+            if model:
+                return await call(model) or FALLBACK_MESSAGE, model
+            return await call_with_fallback(call)
+        except Exception as e:
+            logger.error(f"❌ LLM generation failed: {e}")
+            return FALLBACK_MESSAGE, model or self.model
+
+    async def _call_nvidia_api(
+        self,
+        prompt: str,
+        max_tokens: int,
+        model: str,
+        temperature: Optional[float] = None,
+        persona_label: Optional[str] = None,
     ) -> Optional[str]:
-        """Call NVIDIA's OpenAI-compatible API with a small retry window."""
-        # Reverted an over-correction: this used to drop to 1 retry for
-        # large-budget calls to bound worst-case latency, but that traded
-        # away real resilience for no good reason -- a single transient
-        # `503 Service temporarily overloaded` (which NVIDIA actually
-        # returns periodically, confirmed in production logs) now had ZERO
-        # chance to recover, since attempt 1 was also the only attempt. The
-        # nested-retry problem this whole retry logic exists to avoid (see
-        # the client's max_retries=0 above) was about the SDK's own retries
-        # stacking inside ours, not about having 2 attempts at this layer --
-        # that distinction got lost when this was "simplified" to 1. Kept
-        # at 2 for every call size; the scaled timeout below is what large
-        # calls actually needed.
-        max_retries = 2
-        effective_model = model or self.model
+        """One request to one model. Raises on failure; no retry here."""
         effective_temperature = 0.2 if temperature is None else temperature
 
         system_content = "You are an expert software engineer analyzing app reviews to identify root causes and suggest fixes."
@@ -244,56 +219,27 @@ class LLMService:
             temp_instruction = _temperature_instruction(effective_temperature)
             system_content += (
                 f" {persona_instruction} {temp_instruction} "
-                f"(Style reference: {persona_label or effective_model}. Temperature: {effective_temperature:.1f}.)"
+                f"(Style reference: {persona_label or model}. Temperature: {effective_temperature:.1f}.)"
             )
 
-        # self.timeout (15s) was tuned against the old 8B instruct model's
-        # typical latency. The current reasoning model spends real time on
-        # hidden chain-of-thought before any output -- verified 3/3 calls at
-        # max_tokens=3000 (repro_stub_generator, structured_rca, RAGAS) each
-        # consistently need 25-35s+, well past 15s, and would spuriously
-        # time out on every attempt otherwise (masked before the max_retries=0
-        # fix by the SDK's own nested retries occasionally getting lucky on a
-        # later attempt). Small calls (explain, playground, RAGAS reasoning)
-        # stay on the tight 15s default; only large-budget calls get more room.
-        effective_timeout = self.timeout if max_tokens <= 800 else max(self.timeout, max_tokens / 60.0)
+        # Large answers (repro stubs) take reasoning models 25-35s or more.
+        timeout = self.timeout if max_tokens <= 800 else max(self.timeout, max_tokens / 60.0)
 
-        for attempt in range(max_retries):
-            try:
-                completion = await self.client.chat.completions.create(
-                    model=effective_model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": system_content,
-                        },
-                        {
-                            "role": "user",
-                            "content": prompt,
-                        },
-                    ],
-                    temperature=effective_temperature,
-                    top_p=0.7,
-                    max_tokens=max_tokens,
-                    stream=False,
-                    timeout=effective_timeout,
-                )
+        completion = await self.client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_content},
+                {"role": "user", "content": prompt},
+            ],
+            temperature=effective_temperature,
+            top_p=0.7,
+            max_tokens=max_tokens,
+            stream=False,
+            timeout=timeout,
+            **request_options(model),
+        )
+        return completion.choices[0].message.content if completion.choices else None
 
-                if completion.choices:
-                    content = completion.choices[0].message.content
-                    return content if content else None
-                return None
-
-            except Exception as e:
-                if attempt < max_retries - 1:
-                    wait_time = 2 ** attempt
-                    logger.info(f"Retry {attempt + 1}/{max_retries} after {wait_time}s: {e}")
-                    await asyncio.sleep(wait_time)
-                else:
-                    raise
-
-        return None
-    
 
 # Global instance (initialized lazily)
 _llm_service: Optional[LLMService] = None

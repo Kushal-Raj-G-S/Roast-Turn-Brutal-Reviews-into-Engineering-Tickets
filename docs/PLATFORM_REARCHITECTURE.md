@@ -291,11 +291,43 @@ Explain the 48KB limit, the 1.17MB-per-500-reviews measurement, and the
 move to Parquet-in-GCS with URI-only XCom. It shows you found a real
 scaling bug by reasoning about the platform, not by guessing.
 
+## Local Kubernetes run (kind, 2026-12-25)
+
+`infra/kind/up.ps1` builds the image and runs the `k8s/` manifests on a one-node
+kind cluster, with a throwaway Postgres, Prometheus and Grafana. While a client
+sent predictions continuously:
+
+| Tried | Result |
+|---|---|
+| Deleted a pod | Replaced automatically |
+| Rolling update | With the pod deletion above: 1,611 requests, 0 failed |
+| Release with a missing image, then `rollout undo` | Old pods kept serving; with another rolling update: 913 requests, 0 failed |
+| Autoscaler | Went from 2 to 4 pods, triggered by CPU use at pod startup, not by traffic |
+
+It also exposed a bug: uvicorn never received SIGTERM, so pods were killed after
+the 60s grace period. With `exec` in the Dockerfile they stop in about 1s.
+
+With a real login service (GoTrue) on the cluster, signup, login, a wrong
+password (401) and uploads through both the v1 and v2 pipelines were tested.
+3,000 real reviews finished in about 4s on each. Those uploads exposed more
+problems, now fixed:
+
+- The hosted embedding model had been retired (410 Gone). v1 dropped to TF-IDF
+  and v2 failed. Both now fall back to a local MiniLM model in the image.
+- Unpinned dependencies: a newer sqlmodel rejected the app's timestamps, so no
+  upload could be marked finished. `backend/constraints.txt` now pins versions.
+- Every replica sent the weekly digest and could pick up the same upload. The
+  digest is now a CronJob (`ENABLE_DIGEST_SCHEDULER=false` on the pods), and
+  pending uploads are claimed with `FOR UPDATE SKIP LOCKED`.
+
+Limits: one node, the LITE image, no email key (the digest job ran, but sent
+nothing). A pod that dies in the middle of an upload leaves it unfinished.
+
 ## Honest remaining gaps
 
 - **Not deployed to GKE.** Dockerfile, manifests and Terraform are
-  complete and validated, and the image builds — but nothing is running on
-  a cluster. `gcloud` + `terraform apply` + `kubectl apply` is the
+  complete and validated, and they run on a local kind cluster — but
+  nothing is running on GKE. `gcloud` + `terraform apply` + `kubectl apply` is the
   remaining step. **Don't claim live GKE experience until it's actually
   running.**
 - **BigQuery and GCS were tested against emulators, not real GCP.** The

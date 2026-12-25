@@ -18,6 +18,7 @@ import logging
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 
 from sqlalchemy.exc import OperationalError
 from sqlmodel import Session, select
@@ -90,6 +91,28 @@ class BulkWorker:
         logger.info("Stopping bulk worker")
         self.is_running = False
     
+    def _claim_pending_job(self) -> Optional[int]:
+        """
+        Take one 'pending' upload and mark it 'processing' in the same transaction.
+
+        Every replica polls, so the row is locked while it is claimed and the
+        others skip it. Otherwise two pods could process the same upload.
+        """
+        with Session(self.engine) as session:
+            # ONLY 'pending' jobs (orchestrator uses 'shadow_processing')
+            job = session.exec(
+                select(Upload)
+                .where(Upload.status == "pending")
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            ).first()
+            if not job:
+                return None
+            job_id = job.id
+            job.status = "processing"
+            session.commit()
+            return job_id
+
     async def _process_pending_jobs(self):
         """
         Find and process pending jobs.
@@ -97,17 +120,10 @@ class BulkWorker:
         This is run in the asyncio event loop but uses synchronous DB operations
         since SQLModel/SQLAlchemy doesn't require async for our use case.
         """
-        # Use a separate session just for finding pending jobs
-        with Session(self.engine) as session:
-            # Find ONLY 'pending' jobs (orchestrator uses 'shadow_processing')
-            statement = select(Upload).where(Upload.status == "pending").limit(1)
-            job = session.exec(statement).first()
-            
-            if not job:
-                return  # No pending jobs
-            
-            job_id = job.id
-            logger.info(f"[worker] Found pending upload {job_id}")
+        job_id = self._claim_pending_job()
+        if job_id is None:
+            return  # No pending jobs
+        logger.info(f"[worker] Claimed pending upload {job_id}")
         
         # Initialize embedding backend if needed
         self._init_embedding_backend()

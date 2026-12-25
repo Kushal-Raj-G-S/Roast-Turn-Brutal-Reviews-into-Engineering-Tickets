@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c constraints.txt
           pip install ruff pytest pytest-asyncio
 
       # Scoped to the modules this re-architecture owns. Widen the paths as
@@ -126,7 +126,7 @@ jobs:
       - name: Install dependencies
         working-directory: backend
         run: |
-          pip install -r requirements.txt
+          pip install -r requirements.txt -c constraints.txt
           pip install pytest pytest-asyncio
 
       # fake-gcs-server is started manually rather than as a service

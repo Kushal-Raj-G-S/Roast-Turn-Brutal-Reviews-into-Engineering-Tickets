@@ -1,0 +1,39 @@
+# Weekly digest email. One job for the whole deployment: the app's own scheduler
+# is off here (ENABLE_DIGEST_SCHEDULER=false) because every replica would send it.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: weekly-digest
+spec:
+  schedule: "0 9 * * 1"   # Mondays 09:00
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0     # a retry would email the users already done again
+      template:
+        metadata:
+          labels:
+            app: weekly-digest
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+          containers:
+            - name: weekly-digest
+              image: gcr.io/PROJECT_ID/roast-backend:latest
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "app.services.weekly_digest"]
+              resources:
+                requests: {cpu: 100m, memory: 300Mi}
+                limits: {memory: 1Gi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+              envFrom:
+                - configMapRef:
+                    name: roast-backend-config
+                - secretRef:
+                    name: roast-backend-secrets

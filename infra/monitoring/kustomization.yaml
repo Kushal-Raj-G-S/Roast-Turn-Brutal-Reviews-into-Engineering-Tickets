@@ -1,0 +1,12 @@
+# The same alert rules and dashboard as docker-compose.yml, packaged for Kubernetes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+configMapGenerator:
+  - name: prometheus-rules
+    files: [alerts.yml]
+  - name: grafana-datasources
+    files: [grafana/provisioning/datasources/prometheus.yml]
+  - name: grafana-providers
+    files: [grafana/provisioning/dashboards/dashboards.yml]
+  - name: grafana-dashboards
+    files: [grafana/dashboards/roast-model.json]

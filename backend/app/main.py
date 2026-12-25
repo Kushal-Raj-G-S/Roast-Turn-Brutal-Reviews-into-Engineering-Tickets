@@ -59,21 +59,22 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"⚠️ v2 initialization failed (continuing with v1 only): {e}")
 
-    # Weekly digest email -- one in-process scheduled job, no external cron
-    # or separate worker process needed. Every Monday 09:00 server time.
+    # Weekly digest email, every Monday 09:00 server time. In-process, so turn it
+    # off when running several replicas, or each one sends its own copy.
     scheduler = None
-    try:
-        from apscheduler.schedulers.asyncio import AsyncIOScheduler
-        from apscheduler.triggers.cron import CronTrigger
-        from app.services.weekly_digest import send_weekly_digests
+    if os.getenv("ENABLE_DIGEST_SCHEDULER", "true").lower() == "true":
+        try:
+            from apscheduler.schedulers.asyncio import AsyncIOScheduler
+            from apscheduler.triggers.cron import CronTrigger
+            from app.services.weekly_digest import send_weekly_digests
 
-        scheduler = AsyncIOScheduler()
-        scheduler.add_job(send_weekly_digests, CronTrigger(day_of_week="mon", hour=9, minute=0))
-        scheduler.start()
-        app.state.scheduler = scheduler
-        logger.info("✅ Weekly digest scheduler started (Mondays 09:00)")
-    except Exception as e:
-        logger.warning(f"⚠️ Weekly digest scheduler failed to start (continuing without it): {e}")
+            scheduler = AsyncIOScheduler()
+            scheduler.add_job(send_weekly_digests, CronTrigger(day_of_week="mon", hour=9, minute=0))
+            scheduler.start()
+            app.state.scheduler = scheduler
+            logger.info("✅ Weekly digest scheduler started (Mondays 09:00)")
+        except Exception as e:
+            logger.warning(f"⚠️ Weekly digest scheduler failed to start (continuing without it): {e}")
 
     # Event consumers — give the v2 pipeline path its completion alerts.
     # Off by default: requires migrations/create_processed_events.sql to

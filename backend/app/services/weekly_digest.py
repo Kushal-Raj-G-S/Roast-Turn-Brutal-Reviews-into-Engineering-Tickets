@@ -1,13 +1,16 @@
 """
 Weekly digest -- one email per user, covering every app they uploaded in
 the past 7 days, sent every Monday morning. Runs in-process via
-APScheduler (see main.py's lifespan) -- no external cron, no separate
-worker process, no new infra beyond a pip package.
+APScheduler (see main.py's lifespan) when there is one copy of the app. With
+several replicas each would send its own, so Kubernetes sets
+ENABLE_DIGEST_SCHEDULER=false and runs this module from one CronJob instead
+(k8s/weekly-digest-cronjob.yaml).
 
 Best-effort per user: one user's send failing (bad email, Resend down)
 must never stop the rest of the batch from going out.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -85,3 +88,8 @@ async def send_weekly_digests() -> None:
                 logger.warning(f"Weekly digest error for profile {profile.id}: {e}")
 
         logger.info(f"📬 Weekly digest run complete: {sent_count}/{len(profiles)} eligible profiles sent")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(send_weekly_digests())

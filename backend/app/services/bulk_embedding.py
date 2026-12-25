@@ -14,6 +14,9 @@ Embedding backend — three-tier, best-quality-first:
                      memory-constrained host where local torch isn't
                      affordable). Same underlying model, hosted remotely.
 
+  On the torch-free LITE image Tier 0 runs through onnxruntime alone
+  (local_embedding.py).
+
   Tier 2 (fallback): sklearn TF-IDF + TruncatedSVD — used only if neither of
                      the above is available (e.g. torch failed to import).
                      Much lower quality; fit fresh per upload.
@@ -72,7 +75,7 @@ _FORCE_TORCH = os.getenv("EMBEDDING_BACKEND", "").strip().lower() == "torch"
 
 # ── Tier 0 (premium): NVIDIA hosted embeddings ─────────────────────────────
 # Set EMBEDDING_BACKEND=nvidia to use NVIDIA's 1B-param embedding model
-# (nemotron-3-embed) instead of the local MiniLM. Cleaner, tighter clusters
+# (nemotron-3.5-embed) instead of the local MiniLM. Cleaner, tighter clusters
 # (measured cohesion 0.8-1.0 vs MiniLM 0.6-0.85) at the cost of a network
 # call. Falls back cleanly to the local model / TF-IDF for the WHOLE batch if
 # the API is unavailable — never mixes two embedding spaces within one run.
@@ -82,7 +85,7 @@ _NVIDIA_DIM = int(os.getenv("NVIDIA_EMBED_DIMENSION", "512"))
 _NVIDIA_MODELS = [
     m.strip() for m in os.getenv(
         "NVIDIA_EMBED_MODELS",
-        "nvidia/llama-nemotron-embed-vl-1b-v2",
+        "nvidia/nemotron-3.5-embed-1b",
     ).split(",") if m.strip()
 ]
 
@@ -151,7 +154,14 @@ def _load_sentence_transformer():
     if _ST_MODEL is not None:
         return _ST_MODEL
 
-    from sentence_transformers import SentenceTransformer
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError:  # LITE image: same model, run without torch
+        from app.services import local_embedding
+
+        _ST_MODEL = local_embedding.load(_MAX_SEQ_LENGTH)
+        logger.info("✅ Local embedding model loaded (ONNX, no torch)")
+        return _ST_MODEL
 
     if not _FORCE_TORCH:
         try:

@@ -6,7 +6,7 @@ Supports multiple embedding models with caching and optimization.
 import asyncio
 import logging
 import hashlib
-from typing import List, Optional, Dict, Any
+from typing import Any, Callable, Dict, List, Optional
 
 import httpx
 import numpy as np
@@ -371,7 +371,9 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
         api_batch_size: int = 100,
         concurrency: int = 16,
         cache_enabled: bool = True,
+        fallback: Optional[Callable[[List[str]], np.ndarray]] = None,
     ):
+        self._fallback = fallback
         self.api_keys = [k.strip() for k in api_keys if k and k.strip()]
         if not self.api_keys:
             raise ValueError("NVIDIA embedding provider requires at least one API key")
@@ -466,9 +468,15 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
             index_batches = [indices[i:i + bs] for i in range(0, len(indices), bs)]
 
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)) as client:
-                embedded = await asyncio.gather(
-                    *[self._embed_one_batch(client, b) for b in batches]
-                )
+                try:
+                    embedded = await asyncio.gather(
+                        *[self._embed_one_batch(client, b) for b in batches]
+                    )
+                except RuntimeError as e:
+                    if self._fallback is None:
+                        raise
+                    logger.warning(f"{e} - using the local model for this upload")
+                    return await self._embed_with_fallback(texts)
 
             for bi, vectors in enumerate(embedded):
                 for j, vec in enumerate(vectors):
@@ -484,6 +492,15 @@ class NvidiaEmbeddingProvider(IEmbeddingProvider):
                         self._cache[self._get_cache_key(texts[orig])] = ev
 
         return results
+
+    async def _embed_with_fallback(self, texts: List[str]) -> List[Optional[EmbeddingVector]]:
+        """Embed ALL texts locally: vectors of two models must never be mixed,
+        so cached ones are ignored and these are not cached."""
+        vectors = await asyncio.to_thread(self._fallback, texts)
+        return [
+            EmbeddingVector(values=v.tolist(), dimension=len(v), model_name="local-minilm")
+            for v in vectors
+        ]
 
     def _maybe_truncate(self, vec: List[float]) -> List[float]:
         """

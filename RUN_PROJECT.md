@@ -86,7 +86,8 @@ DATABASE_URL=postgresql://postgres.xxx:password@aws-0-region.pooler.supabase.com
 
 # NVIDIA NIM LLM API (Required for Agentic RCA & Playground)
 NVIDIA_API_KEY=nvapi-xxx
-NVIDIA_MODEL=nvidia/nemotron-3-super-120b-a12b
+NVIDIA_MODEL=nvidia/nemotron-3.5-super-vl-120b-a12b
+NVIDIA_FALLBACK_MODELS=nvidia/nemotron-3.5-lightning-30b-a3b,poolside/laguna-xs-2.1
 
 # Hosted NVIDIA Embeddings (Optional: Tier-0 Hosted Embeddings)
 EMBEDDING_BACKEND=nvidia                     # Default is ONNX int8 MiniLM
