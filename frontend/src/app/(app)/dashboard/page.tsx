@@ -354,7 +354,7 @@ export default function DashboardPage() {
             <p className="text-neutral-500 text-sm mt-1">
               {tickets.length > 0 ? (
                 <>
-                  {tickets.length} issue{tickets.length !== 1 ? 's' : ''} found • 
+                  {stats?.total_clusters ?? 0} issue{stats?.total_clusters !== 1 ? 's' : ''} found{(stats?.total_clusters ?? 0) > tickets.length && `, top ${tickets.length} shown`} • 
                   <span className="text-red-500 ml-1">{stats?.critical_issues || 0} critical</span>
                   <span className="text-orange-500 ml-1">• {stats?.high_issues || 0} high</span>
                   <span className="text-yellow-500 ml-1">• {stats?.medium_issues || 0} medium</span>

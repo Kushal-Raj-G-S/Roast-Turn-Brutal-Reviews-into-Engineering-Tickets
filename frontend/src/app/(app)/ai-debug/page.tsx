@@ -272,6 +272,29 @@ export default function AIDebugCenterPage() {
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [loading, setLoading] = useState(true);
   const [appName, setAppName] = useState<string>("unknown");
+  // Goes up when explanations are started, so every section checks again
+  const [generation, setGeneration] = useState(0);
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState("");
+
+  const generateExplanations = async () => {
+    if (!uploadId) return;
+    setStarting(true);
+    setStartError("");
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session) throw new Error("Please sign in again");
+      apiClient.setToken(session.access_token);
+      await apiClient.generateExplanations(uploadId);
+      setGeneration((n) => n + 1);
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : "Couldn't start the explanations");
+    } finally {
+      setStarting(false);
+    }
+  };
 
   useEffect(() => {
     fetchClusters();
@@ -360,7 +383,7 @@ export default function AIDebugCenterPage() {
           </h1>
           <p className="text-neutral-400 text-sm">
             {uploadId
-              ? "Category explanations pre-generated in background — ready before you finish the analytics page"
+              ? "One AI explanation per severity, made from the reviews in this upload"
               : "All detected issues across uploads — open a specific upload for AI explanations"}
           </p>
         </div>
@@ -419,6 +442,8 @@ export default function AIDebugCenterPage() {
             uploadId={uploadId}
             appName={appName}
             delay={i * 0.08}
+            generation={generation}
+            generate={{ start: generateExplanations, starting, error: startError }}
           />
         );
       })}
@@ -435,6 +460,8 @@ function SeveritySection({
   uploadId,
   appName,
   delay,
+  generation,
+  generate,
 }: {
   severity: SeverityKey;
   clusters: Cluster[];
@@ -442,6 +469,8 @@ function SeveritySection({
   uploadId: string | null;
   appName: string;
   delay: number;
+  generation: number;
+  generate: GenerateAction;
 }) {
   const s = SEV[severity];
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -494,7 +523,7 @@ function SeveritySection({
     return () => {
       if (pollRef.current) clearInterval(pollRef.current);
     };
-  }, [uploadId, viewMode, severity]);
+  }, [uploadId, viewMode, severity, generation]);
 
   const icons: Record<SeverityKey, React.ReactNode> = {
     critical: <AlertTriangle className="w-5 h-5 text-red-400" />,
@@ -652,6 +681,7 @@ function SeveritySection({
               s={s}
               severity={severity}
               uploadId={uploadId}
+              generate={generate}
               allClusters={clusters}
               onCite={(clusterId) => {
                 setSelectedId(clusterId);
@@ -674,11 +704,14 @@ function SeveritySection({
 
 // ============================================= right panel: explanation ===
 
+type GenerateAction = { start: () => void; starting: boolean; error: string };
+
 function ExplanationPanel({
   explanation,
   s,
   severity,
   uploadId,
+  generate,
   allClusters,
   onCite,
 }: {
@@ -686,6 +719,7 @@ function ExplanationPanel({
   s: (typeof SEV)[keyof typeof SEV];
   severity: string;
   uploadId: string | null;
+  generate: GenerateAction;
   allClusters: Cluster[];
   onCite: (clusterId: number) => void;
 }) {
@@ -756,16 +790,25 @@ function ExplanationPanel({
     );
   }
 
-  if (explanation.status === "not_started") {
+  if (explanation.status === "not_started" || explanation.status === "failed") {
     return (
       <div className="flex flex-col items-center justify-center h-full gap-3 py-12 text-center">
         <Brain className={`w-8 h-8 ${s.color} opacity-20`} />
-        <p className="text-sm text-neutral-500">No explanation yet</p>
-        <p className="text-xs text-neutral-700">
-          Click{" "}
-          <span className={`font-semibold ${s.color}`}>Pre-generate All</span>{" "}
-          at the top to start
+        <p className="text-sm text-neutral-400">
+          {explanation.status === "failed" ? "This explanation didn't finish" : "No explanation yet"}
         </p>
+        <button
+          onClick={generate.start}
+          disabled={generate.starting}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold border ${s.border} ${s.color} bg-white/5 hover:bg-white/10 transition-colors disabled:opacity-50`}
+        >
+          {generate.starting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+          {explanation.status === "failed" ? "Try again" : "Generate explanations"}
+        </button>
+        <p className="text-xs text-neutral-600">
+          Makes every one that&apos;s missing. Takes a minute or two.
+        </p>
+        {generate.error && <p role="alert" className="text-xs text-red-400">{generate.error}</p>}
       </div>
     );
   }
@@ -795,17 +838,6 @@ function ExplanationPanel({
             />
           ))}
         </div>
-      </div>
-    );
-  }
-
-  if (explanation.status === "failed") {
-    return (
-      <div className="flex flex-col items-center justify-center h-full gap-3 py-12 text-center">
-        <p className="text-sm text-red-400">Generation failed</p>
-        <p className="text-xs text-neutral-600">
-          Click Pre-generate All to retry
-        </p>
       </div>
     );
   }

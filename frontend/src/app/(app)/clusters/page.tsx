@@ -104,13 +104,15 @@ export default function ClustersPage() {
             const { data: clustersData } = await supabase
               .from('clusters')
               .select('id, title, severity, review_count')
-              .eq('upload_id', upload.id)
-              .order('severity', { ascending: true })
-              .limit(10); // Show top 10 clusters per upload
+              .eq('upload_id', upload.id);
 
+            // Worst first, then loudest. The database would sort severity by
+            // name, which puts "low" before "medium".
+            const rank = ['critical', 'high', 'medium', 'low'];
             return {
               ...upload,
-              clusters: clustersData || []
+              clusters: (clustersData || []).sort((a, b) =>
+                rank.indexOf(a.severity) - rank.indexOf(b.severity) || b.review_count - a.review_count)
             };
           })
         );
@@ -287,7 +289,7 @@ export default function ClustersPage() {
                       <div className="flex items-center gap-2 mb-3">
                         <TrendingUp className="w-4 h-4 text-neutral-400" />
                         <h4 className="text-sm font-semibold text-neutral-400 uppercase tracking-wider">
-                          Top Issues ({upload.clusters.length})
+                          Top Issues
                         </h4>
                       </div>
                       <div className="space-y-2">
@@ -309,7 +311,7 @@ export default function ClustersPage() {
                         ))}
                         {upload.clusters.length > 5 && (
                           <p className="text-xs text-neutral-500 text-center pt-2">
-                            +{upload.clusters.length - 5} more clusters
+                            +{upload.clusters.length - 5} more cluster{upload.clusters.length !== 6 ? 's' : ''}
                           </p>
                         )}
                       </div>

@@ -379,16 +379,16 @@ class APIClient {
     return response.json();
   }
 
-  // Analytics endpoint
-  async getAnalytics(): Promise<AnalyticsData> {
-    const response = await fetch(`${this.baseURL}/analytics`, {
+  // Starts the AI explanations this upload doesn't have yet
+  async generateExplanations(uploadId: string): Promise<{ started: string[] }> {
+    const response = await fetch(`${this.baseURL}/uploads/${uploadId}/severity-explanations`, {
+      method: 'POST',
       headers: this.getHeaders(true),
     });
-
     if (!response.ok) {
-      throw new Error('Failed to get analytics');
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || "Couldn't start the explanations");
     }
-
     return response.json();
   }
 

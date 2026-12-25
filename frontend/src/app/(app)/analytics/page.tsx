@@ -650,111 +650,70 @@ export default function AnalyticsPage() {
 
       const user_id = session.user.id;
 
-      // If upload_id is provided, fetch specific upload's clusters
-      if (uploadId) {
-        // Fetch upload details
-        const { data: uploadData } = await supabase
-          .from('uploads')
-          .select('*')
-          .eq('id', uploadId)
-          .eq('user_id', user_id)
-          .single();
+      // One upload, or all of this user's finished ones
+      let uploadsQuery = supabase.from('uploads').select('*').eq('user_id', user_id);
+      uploadsQuery = uploadId ? uploadsQuery.eq('id', uploadId) : uploadsQuery.eq('status', 'completed');
+      const { data: uploads } = await uploadsQuery;
 
-        // Fetch clusters for this upload
-        const { data: clustersData } = await supabase
+      if (uploads && uploads.length > 0) {
+        const { data } = await supabase
           .from('clusters')
           .select('*')
-          .eq('upload_id', uploadId)
-          .order('severity', { ascending: true });
+          .in('upload_id', uploads.map(u => u.id))
+          .order('created_at', { ascending: false });
+        const clusters = data ?? [];
 
-        if (clustersData) {
-          // Prefer the TRUE per-severity totals the backend stores on the upload
-          // (taken over every cluster, before the top-5-per-band persistence
-          // cap). Counting the persisted rows alone only ever shows that capped
-          // sample -- e.g. "5 high" when 14 existed. Older uploads have no
-          // severity_counts, so they fall back to counting persisted clusters.
-          const trueCounts = uploadData?.severity_counts;
-          const severityDist = trueCounts
-            ? {
-                critical: trueCounts.critical?.clusters ?? 0,
-                high: trueCounts.high?.clusters ?? 0,
-                medium: trueCounts.medium?.clusters ?? 0,
-                low: trueCounts.low?.clusters ?? 0,
-              }
-            : {
-                critical: clustersData.filter(c => c.severity === 'critical').length,
-                high: clustersData.filter(c => c.severity === 'high').length,
-                medium: clustersData.filter(c => c.severity === 'medium').length,
-                low: clustersData.filter(c => c.severity === 'low').length,
-              };
-          const trueTotal = trueCounts?.total_clusters ?? clustersData.length;
+        // Prefer the TRUE per-severity totals the backend stores on the upload
+        // (taken over every cluster, before the top-5-per-band persistence
+        // cap). Counting the persisted rows alone only ever shows that capped
+        // sample -- e.g. "5 high" when 14 existed. Older uploads have no
+        // severity_counts, so they fall back to counting persisted clusters.
+        const severityTotal = (severity: 'critical' | 'high' | 'medium' | 'low') =>
+          uploads.reduce((sum, u) => sum + (u.severity_counts
+            ? u.severity_counts[severity]?.clusters ?? 0
+            : clusters.filter(c => c.upload_id === u.id && c.severity === severity).length), 0);
+        const statusTotal = (status: string) => clusters.filter(c => c.status === status).length;
+        const totalReviews = uploads.reduce((sum, u) => sum + (u.total_reviews || 0), 0);
 
-          setAnalytics({
-            user_statistics: {
-              total_reviews_analyzed: uploadData?.total_reviews || 0,
-              total_issues_found: trueTotal,
-              total_issues_resolved: clustersData.filter(c => c.status === 'resolved').length,
-              average_sentiment_score: 0,
-              rating_1_count: 0,
-              rating_2_count: 0,
-              rating_3_count: 0,
-              rating_4_count: 0,
-              rating_5_count: 0,
-              average_resolution_time_hours: 0,
-            },
-            severity_distribution: severityDist,
-            status_distribution: {
-              fresh_roast: clustersData.filter(c => c.status === 'fresh_roast').length,
-              assigned: 0,
-              in_progress: clustersData.filter(c => c.status === 'in_progress').length,
-              resolved: clustersData.filter(c => c.status === 'resolved').length,
-              wont_fix: 0,
-            },
-            recent_activity: [],
-            total_uploads: 1,
-            clusters: clustersData,
-            upload_data: {
-              filename: uploadData?.filename || '',
-              processing_time_seconds: uploadData?.processing_time_seconds,
-              total_reviews: uploadData?.total_reviews,
-              filtered_noise: uploadData?.filtered_noise,
-            }
-          });
-          
-          console.log('[Analytics] Upload data:', {
-            upload_id: uploadId,
-            total_reviews: uploadData?.total_reviews,
-            filtered_noise: uploadData?.filtered_noise,
-          });
-        }
-      } else {
-        // Fetch overall analytics
-        apiClient.setToken(session.access_token);
-        const data = await apiClient.getAnalytics() as AnalyticsData;
-        
-        // Also fetch all user's clusters
-        const { data: userUploads } = await supabase
-          .from('uploads')
-          .select('id')
-          .eq('user_id', user_id);
-
-        if (userUploads && userUploads.length > 0) {
-          const uploadIds = userUploads.map(u => u.id);
-          const { data: allClusters } = await supabase
-            .from('clusters')
-            .select('*')
-            .in('upload_id', uploadIds)
-            .order('created_at', { ascending: false })
-            .limit(50);
-
-          if (allClusters) {
-            data.clusters = allClusters;
-          }
-        }
-        
-        setAnalytics(data);
+        setAnalytics({
+          user_statistics: {
+            total_reviews_analyzed: totalReviews,
+            total_issues_found: uploads.reduce((sum, u) => sum + (u.severity_counts?.total_clusters
+              ?? clusters.filter(c => c.upload_id === u.id).length), 0),
+            total_issues_resolved: statusTotal('resolved'),
+            average_sentiment_score: 0,
+            rating_1_count: 0,
+            rating_2_count: 0,
+            rating_3_count: 0,
+            rating_4_count: 0,
+            rating_5_count: 0,
+            average_resolution_time_hours: 0,
+          },
+          severity_distribution: {
+            critical: severityTotal('critical'),
+            high: severityTotal('high'),
+            medium: severityTotal('medium'),
+            low: severityTotal('low'),
+          },
+          status_distribution: {
+            fresh_roast: statusTotal('fresh_roast'),
+            assigned: statusTotal('assigned'),
+            in_progress: statusTotal('in_progress'),
+            resolved: statusTotal('resolved'),
+            wont_fix: statusTotal('wont_fix'),
+          },
+          recent_activity: [],
+          total_uploads: uploads.length,
+          clusters,
+          upload_data: {
+            filename: uploadId ? uploads[0].filename : '',
+            processing_time_seconds: uploadId ? uploads[0].processing_time_seconds : undefined,
+            total_reviews: totalReviews,
+            filtered_noise: uploads.reduce((sum, u) => sum + (u.filtered_noise || 0), 0),
+          },
+        });
       }
-      
+
       setLoading(false);
     } catch (error) {
       console.error('Error fetching analytics:', error);
@@ -856,7 +815,7 @@ export default function AnalyticsPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5 }}
       >
-        <div className="flex items-start justify-between">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-4xl font-bold text-white mb-2 bg-gradient-to-r from-white to-neutral-400 bg-clip-text text-transparent">
               Analytics Dashboard
@@ -864,7 +823,7 @@ export default function AnalyticsPage() {
             <p className="text-neutral-400">
               {uploadId
                 ? (
-                  <span className="flex items-center gap-2">
+                  <span className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-white">
                       {analytics?.upload_data?.filename
                         ? analytics.upload_data.filename.replace(/\.csv$/i, '')
@@ -887,7 +846,7 @@ export default function AnalyticsPage() {
               }
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {/* Export Buttons */}
             <motion.button
               onClick={exportToCSV}
@@ -931,19 +890,6 @@ export default function AnalyticsPage() {
               <ArrowRight className="w-4 h-4 text-orange-400 group-hover:translate-x-0.5 transition-transform" />
             </motion.button>
             
-            {uploadId && (
-              <motion.div 
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500/20 to-red-500/20 border border-orange-500/30"
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                transition={{ delay: 0.2 }}
-              >
-                <div className="flex items-center gap-2">
-                  <div className="w-2 h-2 rounded-full bg-orange-500 animate-pulse"></div>
-                  <span className="text-sm font-medium text-orange-300">Latest Upload</span>
-                </div>
-              </motion.div>
-            )}
           </div>
         </div>
       </motion.div>
@@ -1050,12 +996,12 @@ export default function AnalyticsPage() {
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ delay: 0.45, duration: 0.5, type: "spring" }}
               >
-                {analytics?.upload_data?.filtered_noise || 0}
+                {(analytics?.upload_data?.filtered_noise || 0).toLocaleString()}
               </motion.p>
               <div className="flex items-center gap-2 mt-3">
                 <span className="text-xs text-neutral-500">
                   {analytics?.upload_data?.total_reviews && analytics?.upload_data?.filtered_noise
-                    ? `${analytics.upload_data.total_reviews - analytics.upload_data.filtered_noise} kept for analysis`
+                    ? `${(analytics.upload_data.total_reviews - analytics.upload_data.filtered_noise).toLocaleString()} kept for analysis`
                     : 'Low-quality reviews removed'
                   }
                 </span>
@@ -1141,7 +1087,8 @@ export default function AnalyticsPage() {
         const complaints = sorted.filter((c) => !isPositive(c));
         const top = complaints[0] ?? sorted[0];
         const isTopPositive = isPositive(top);
-        const runners = sorted.filter((c) => c.id !== top.id).slice(0, 4);
+        // Next to a complaint, show the next complaints: praise can be louder.
+        const runners = (isTopPositive ? sorted : complaints).filter((c) => c.id !== top.id).slice(0, 4);
         const topMeta = severityMeta[top.severity] ?? severityMeta.low;
         const topPct = Math.round(((top.review_count || 0) / totalReviews) * 100);
 
@@ -1737,7 +1684,7 @@ export default function AnalyticsPage() {
                     <h3 className="text-xl font-bold text-white">Issue Clusters Breakdown</h3>
                     <p className="text-sm text-neutral-400">
                       {analytics.clusters.length} clusters identified
-                      {uploadId && ' from this upload'}
+                      {uploadId ? ' from this upload' : ` across ${analytics.total_uploads} upload${analytics.total_uploads !== 1 ? 's' : ''}`}
                     </p>
                     {aiEnrichmentPending && (
                       <p className="flex items-center gap-1.5 text-xs text-purple-300 mt-1.5">

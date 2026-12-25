@@ -5,8 +5,8 @@ Key: (upload_id, severity) → {"status": str, "explanation": str}
 
 Status values: "pending" | "generating" | "done" | "failed"
 
-Lives for the lifetime of the server process. If the server restarts
-the frontend triggers a fresh re-generation via POST /severity-explanations/generate.
+Lives for the lifetime of the server process. If the server restarts midway,
+the AI Debug page can start again via POST /uploads/{id}/severity-explanations.
 
 Eviction: LRU cap of MAX_UPLOADS entries — oldest upload evicted when cap is exceeded.
 """
@@ -15,6 +15,8 @@ from collections import OrderedDict
 from typing import Literal
 
 SeverityStatus = Literal["pending", "generating", "done", "failed", "not_started"]
+
+RUNNING = ("pending", "generating")
 
 MAX_UPLOADS = 50  # Maximum upload_ids retained in memory
 

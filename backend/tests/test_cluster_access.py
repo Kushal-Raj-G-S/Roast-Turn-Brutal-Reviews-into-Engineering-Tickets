@@ -17,6 +17,7 @@ ENDPOINTS = [
     ("GET", "/clusters/1/explain", None),
     ("POST", "/clusters/1/playground", {"prompt": ""}),
     ("GET", "/uploads/7/severity-explanations/high", None),
+    ("POST", "/uploads/7/severity-explanations", None),
 ]
 
 

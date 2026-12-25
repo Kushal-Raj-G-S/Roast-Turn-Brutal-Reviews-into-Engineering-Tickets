@@ -743,7 +743,12 @@ async def get_severity_explanation(
 
     _own_upload(session, upload_id, user)
 
-    # 1. DB — authoritative, survives server restarts
+    # 1. Being generated in this process right now
+    cached = explanation_cache.get(upload_id, severity) or {}
+    if cached.get("status") in explanation_cache.RUNNING:
+        return SeverityExplanationResponse(upload_id=upload_id, severity=severity, status=cached["status"])
+
+    # 2. DB — survives server restarts
     row = session.exec(
         select(SeverityExplanation).where(
             SeverityExplanation.upload_id == upload_id,
@@ -754,21 +759,75 @@ async def get_severity_explanation(
         return SeverityExplanationResponse(
             upload_id=upload_id,
             severity=severity,
-            status=row.status,
+            # Still "generating" with nothing running: a restart cut it short.
+            status=row.status if row.status in ("done", "failed") else "failed",
             explanation=row.explanation,
         )
 
-    # 2. In-memory — still generating in this process (DB write pending)
-    cached = explanation_cache.get(upload_id, severity)
-    if cached:
-        return SeverityExplanationResponse(
-            upload_id=upload_id,
-            severity=severity,
-            status=cached.get("status", "not_started"),
-            explanation=cached.get("explanation"),
-        )
+    # 3. Finished, but the DB write didn't go through
+    return SeverityExplanationResponse(
+        upload_id=upload_id,
+        severity=severity,
+        status=cached.get("status", "not_started"),
+        explanation=cached.get("explanation"),
+    )
 
-    return SeverityExplanationResponse(upload_id=upload_id, severity=severity, status="not_started")
+
+class GenerateExplanationsResponse(BaseModel):
+    """Which explanations were started by this request."""
+    upload_id: int
+    started: list[str]
+
+
+@router.post(
+    "/uploads/{upload_id}/severity-explanations",
+    response_model=GenerateExplanationsResponse,
+    status_code=202,
+)
+async def generate_severity_explanations(
+    upload_id: int,
+    background_tasks: BackgroundTasks,
+    session: Session = Depends(get_db_session),
+    user: Profile = Depends(get_current_user),
+):
+    """
+    Generate the explanations this upload doesn't have yet.
+
+    They are normally made right after processing. This covers older uploads and
+    ones where the AI model was unavailable or a restart cut it short. Finished
+    and running ones are left alone.
+    """
+    from app.models.bulk_models import SeverityExplanation
+    from app.services import explanation_cache
+    from app.services.explanation_pregenerate import SEVERITIES, pregenerate_for_upload
+
+    upload = _own_upload(session, upload_id, user)
+    if upload.status != "completed":
+        raise HTTPException(status_code=409, detail="This upload hasn't finished processing")
+
+    done = set(session.exec(
+        select(SeverityExplanation.severity).where(
+            SeverityExplanation.upload_id == upload_id,
+            SeverityExplanation.status == "done",
+        )
+    ).all())
+    running = {
+        severity for severity, entry in explanation_cache.get_all(upload_id).items()
+        if entry.get("status") in explanation_cache.RUNNING
+    }
+    started = [s for s in SEVERITIES if s not in done and s not in running]
+    if started:
+        for severity in started:
+            explanation_cache.set_status(upload_id, severity, "pending")
+        background_tasks.add_task(pregenerate_for_upload, upload_id, session.get_bind(), started)
+
+    # As in /upload: don't hold the database connections while the AI works.
+    user_session = object_session(user)
+    session.close()
+    if user_session is not None:
+        user_session.close()
+
+    return GenerateExplanationsResponse(upload_id=upload_id, started=started)
 
 
 class ClusterExplainResponse(BaseModel):

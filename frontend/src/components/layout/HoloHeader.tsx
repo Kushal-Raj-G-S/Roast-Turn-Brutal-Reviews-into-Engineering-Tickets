@@ -199,6 +199,7 @@ export function HoloHeader() {
     if (pathname === '/dashboard') return 'Dashboard';
     if (pathname === '/upload') return 'Upload';
     if (pathname === '/analytics') return 'Analytics';
+    if (pathname === '/ai-debug') return 'AI Debug';
     if (pathname === '/settings') return 'Settings';
     if (pathname.startsWith('/clusters')) return 'Clusters';
     return 'Dashboard';

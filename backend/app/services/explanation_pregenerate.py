@@ -118,13 +118,15 @@ async def _generate_one_severity(
         explanation_cache.set_status(upload_id, severity, "failed")
 
 
-async def pregenerate_for_upload(upload_id: int, engine) -> None:
+async def pregenerate_for_upload(upload_id: int, engine, severities: list[str] | None = None) -> None:
     """
-    Fire-and-forget task: generates 4 category explanations in PARALLEL.
+    Fire-and-forget task: generates the category explanations in PARALLEL
+    (all four, or only the given severities).
     Called automatically after processing completes.
     Total time: ~1-2 min (limited by slowest LLM call, not sum of all 4).
     """
-    logger.info(f"[pregenerate] Starting 4-category PARALLEL explanation for upload {upload_id}")
+    severities = severities or SEVERITIES
+    logger.info(f"[pregenerate] Starting {len(severities)}-category PARALLEL explanation for upload {upload_id}")
 
     # --- Load clusters ---
     try:
@@ -134,7 +136,7 @@ async def pregenerate_for_upload(upload_id: int, engine) -> None:
             ).all()
     except Exception as e:
         logger.error(f"[pregenerate] DB read failed for upload {upload_id}: {e}")
-        for sev in SEVERITIES:
+        for sev in severities:
             explanation_cache.set_status(upload_id, sev, "failed")
         return
 
@@ -146,14 +148,13 @@ async def pregenerate_for_upload(upload_id: int, engine) -> None:
     for sev in SEVERITIES:
         grouped[sev] = sorted(grouped[sev], key=lambda c: c.review_count, reverse=True)[:MAX_CLUSTERS_PER_SEV]
 
-    # --- Generate all 4 severities in PARALLEL ---
+    # --- Generate the severities in PARALLEL ---
     llm = get_llm_service()
-    logger.info(f"[pregenerate] Generating 4 severities in parallel for upload {upload_id}")
 
     # Create coroutines (not tasks) and pass directly to gather
     coroutines = [
         _generate_one_severity(upload_id, sev, grouped[sev], llm, engine)
-        for sev in SEVERITIES
+        for sev in severities
     ]
 
     # gather() will schedule them all concurrently
@@ -162,9 +163,9 @@ async def pregenerate_for_upload(upload_id: int, engine) -> None:
     # Log any exceptions
     for i, result in enumerate(results):
         if isinstance(result, Exception):
-            logger.error(f"[pregenerate] {SEVERITIES[i]} failed: {result}")
+            logger.error(f"[pregenerate] {severities[i]} failed: {result}")
 
-    logger.info(f"[pregenerate] ✅ All 4 severities completed for upload {upload_id}")
+    logger.info(f"[pregenerate] ✅ {len(severities)} severities completed for upload {upload_id}")
 
     # Also trigger per-cluster structured RCA for critical/high clusters
     try:
