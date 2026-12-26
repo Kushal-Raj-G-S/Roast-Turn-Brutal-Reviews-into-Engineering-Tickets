@@ -196,7 +196,6 @@
   GET    /account/export                            Export user profile and uploaded data (GDPR)
   DELETE /account                                   Permanently delete user account and cascading data
   GET    /user/plan                                 Current plan + usage + limits + reset date
-  POST   /user/plan                                 Update plan
   POST   /auth/signup                               Create account
   POST   /auth/login                                Login
   POST   /auth/google                               Google OAuth

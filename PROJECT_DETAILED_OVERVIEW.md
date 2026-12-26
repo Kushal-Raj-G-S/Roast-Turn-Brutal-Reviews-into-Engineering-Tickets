@@ -819,7 +819,6 @@ The older A4F/Groq circuit breaker path has been removed from the active LLM ser
 - `GET /clusters/{id}`
 - `GET /clusters/{id}/explain`
 - `GET /user/plan`
-- `POST /user/plan`
 - `GET /health/db`
 - Auth routes under `/auth/*`
 
