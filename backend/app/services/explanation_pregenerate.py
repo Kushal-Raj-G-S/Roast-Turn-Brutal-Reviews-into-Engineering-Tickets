@@ -15,6 +15,7 @@ Total time: ~60-90s (limited by slowest LLM call, not sum of all 4)
 """
 
 import asyncio
+import importlib.util
 import logging
 import re
 import os
@@ -22,6 +23,7 @@ from datetime import datetime
 
 from sqlmodel import Session, select
 
+from app.core.release_memory import release_memory
 from app.models.bulk_models import Cluster, SeverityExplanation, Upload
 from app.services.llm_service import LLMService, get_llm_service
 from app.services import explanation_cache
@@ -33,6 +35,18 @@ MAX_CLUSTERS_PER_SEV = 10   # Top N clusters (by review_count) fed to LLM
 MAX_REVIEWS_PER_CLUSTER = 5  # Sample reviews per cluster in prompt
 MAX_CLUSTERS_FOR_RCA = 5    # Top CRITICAL+HIGH clusters for full 7-section RCA
 MAX_TOKENS_RCA = 2000       # Per-cluster RCA needs more space than category summaries
+
+
+def _scoring_enabled() -> bool:
+    """
+    Whether to score analyses with RAGAS. Off in the torch-free LITE image, which
+    is for 512 MB servers: RAGAS stays in memory once loaded, and with it a second
+    job ran the live server out of memory. RCA_SCORING=on or off overrides this.
+    """
+    choice = os.getenv("RCA_SCORING", "").strip().lower()
+    if choice in ("on", "off"):
+        return choice == "on"
+    return importlib.util.find_spec("sentence_transformers") is not None
 
 
 def _clean_title(title: str) -> str:
@@ -172,6 +186,7 @@ async def pregenerate_for_upload(upload_id: int, engine, severities: list[str] |
         await rca
     except Exception as rca_err:
         logger.warning(f"[pregenerate] Per-cluster RCA trigger failed (non-fatal): {rca_err}")
+    release_memory()
 
 
 def _upsert_db(engine, upload_id: int, severity: str, status: str, explanation: str | None) -> None:
@@ -469,6 +484,9 @@ async def _generate_rca_for_one_cluster(
                 keywords=cluster.keywords,
             )
 
+            if not _scoring_enabled():
+                agent_result["eval_scores"] = None  # so the page doesn't wait for scores
+
             if agent_result.get("final_rca") is not None:
                 hypothesis_text, steps_text, fix_text = _format_structured_rca(agent_result)
                 ai_metadata = _build_ai_metadata(agent_result)
@@ -603,6 +621,8 @@ async def pregenerate_rca_for_clusters(upload_id: int, engine) -> None:
 
     logger.info(f"[rca] ✅ Per-cluster RCA complete for upload {upload_id}")
 
+    if not _scoring_enabled():
+        return
     for cluster, result in zip(targets, results):
         if isinstance(result, dict):
             try:

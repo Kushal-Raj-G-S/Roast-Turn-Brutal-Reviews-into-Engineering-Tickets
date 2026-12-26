@@ -12,6 +12,7 @@ from typing import Optional, List
 
 import numpy as np
 
+from app.core.release_memory import release_memory
 from app.models.bulk_models import Upload, Cluster
 from sqlmodel import Session, select
 
@@ -331,6 +332,7 @@ async def trigger_shadow_deployment(upload_id: int, csv_path: str):
         
         # Run shadow deployment (v1 already done, so we're running v2 + comparison + v3)
         result = await orchestrator.execute_shadow_deployment(csv_path)
+        release_memory()
         
         # Update the original upload status to completed IMMEDIATELY after v1/v2 complete
         # Don't wait for v3 monitoring to finish

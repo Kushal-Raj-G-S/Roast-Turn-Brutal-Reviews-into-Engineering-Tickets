@@ -87,3 +87,17 @@ def test_analysis_says_whether_it_was_scored():
     result = {"final_rca": _rca()}
     assert "eval_scores" not in pregenerate._build_ai_metadata(result)
     assert pregenerate._build_ai_metadata({**result, "eval_scores": None})["eval_scores"] is None
+
+
+def test_scoring_is_off_where_torch_is_left_out(monkeypatch):
+    monkeypatch.delenv("RCA_SCORING", raising=False)
+    monkeypatch.setattr(pregenerate.importlib.util, "find_spec", lambda name: None)
+    assert not pregenerate._scoring_enabled()
+    monkeypatch.setenv("RCA_SCORING", "on")
+    assert pregenerate._scoring_enabled()
+
+
+def test_memory_can_be_released_on_any_system():
+    from app.core.release_memory import release_memory
+
+    release_memory()
