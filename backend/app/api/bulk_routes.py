@@ -737,6 +737,7 @@ def get_severity_explanation(
     """
     from app.models.bulk_models import SeverityExplanation
     from app.services import explanation_cache
+    from app.services.llm_service import FALLBACK_MESSAGE
 
     if severity not in ("critical", "high", "medium", "low"):
         raise HTTPException(status_code=400, detail="severity must be critical / high / medium / low")
@@ -756,12 +757,14 @@ def get_severity_explanation(
         )
     ).first()
     if row:
+        # Not "done" with nothing running: a restart cut it short. The apology
+        # for an unavailable model used to be saved as a finished explanation.
+        finished = row.status == "done" and row.explanation != FALLBACK_MESSAGE
         return SeverityExplanationResponse(
             upload_id=upload_id,
             severity=severity,
-            # Still "generating" with nothing running: a restart cut it short.
-            status=row.status if row.status in ("done", "failed") else "failed",
-            explanation=row.explanation,
+            status="done" if finished else "failed",
+            explanation=row.explanation if finished else None,
         )
 
     # 3. Finished, but the DB write didn't go through
@@ -800,6 +803,7 @@ def generate_severity_explanations(
     from app.models.bulk_models import SeverityExplanation
     from app.services import explanation_cache
     from app.services.explanation_pregenerate import SEVERITIES, pregenerate_for_upload
+    from app.services.llm_service import FALLBACK_MESSAGE
 
     upload = _own_upload(session, upload_id, user)
     if upload.status != "completed":
@@ -809,6 +813,7 @@ def generate_severity_explanations(
         select(SeverityExplanation.severity).where(
             SeverityExplanation.upload_id == upload_id,
             SeverityExplanation.status == "done",
+            SeverityExplanation.explanation != FALLBACK_MESSAGE,
         )
     ).all())
     running = {

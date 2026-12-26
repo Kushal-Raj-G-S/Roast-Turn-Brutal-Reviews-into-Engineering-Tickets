@@ -25,7 +25,7 @@ from sqlmodel import Session, select
 
 from app.core.release_memory import release_memory
 from app.models.bulk_models import Cluster, SeverityExplanation, Upload
-from app.services.llm_service import LLMService, get_llm_service
+from app.services.llm_service import FALLBACK_MESSAGE, LLMService, get_llm_service
 from app.services import explanation_cache
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,8 @@ async def _generate_one_severity(
         prompt = _build_prompt(severity, clusters)
         explanation = await llm.generate(prompt, max_tokens=650)
         text = explanation.strip()
+        if text in ("", FALLBACK_MESSAGE):
+            raise RuntimeError("no AI model answered")
         _upsert_db(engine, upload_id, severity, "done", text)
         explanation_cache.set_explanation(upload_id, severity, text)
         logger.info(f"[pregenerate/{severity}] ✓ Done for upload {upload_id}")
