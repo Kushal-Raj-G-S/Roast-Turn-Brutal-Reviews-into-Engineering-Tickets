@@ -16,7 +16,7 @@ import logging
 import os
 from typing import Optional
 
-from app.services.llm_models import call_with_fallback
+from app.services.llm_models import call_with_fallback, request_options
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +91,9 @@ def _get_metrics(model: str) -> tuple:
             model=model,
             provider="openai",
             model_args=InstructorModelArgs(max_tokens=8000),
+            # Hidden thinking off, like every other call: with it on, one score
+            # was still not done after 85s, against 20-25s without it.
+            **request_options(model),
         )
         if _embeddings is None:
             _embeddings = _local_embeddings()
