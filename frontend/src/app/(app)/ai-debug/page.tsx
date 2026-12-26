@@ -50,7 +50,7 @@ interface Cluster {
 }
 
 interface CategoryExplanation {
-  status: "not_started" | "pending" | "generating" | "done" | "failed";
+  status: "loading" | "not_started" | "pending" | "generating" | "done" | "failed";
   explanation?: string;
 }
 
@@ -475,7 +475,7 @@ function SeveritySection({
   const s = SEV[severity];
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [explanation, setExplanation] = useState<CategoryExplanation>({
-    status: "not_started",
+    status: "loading",
   });
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Lets a clicked citation in the explanation text scroll its real cluster
@@ -557,7 +557,7 @@ function SeveritySection({
                 ? "text-green-500"
                 : explanation.status === "failed"
                 ? "text-red-500"
-                : explanation.status === "not_started"
+                : explanation.status === "not_started" || explanation.status === "loading"
                 ? "text-neutral-600"
                 : s.color
             }`}
@@ -566,6 +566,8 @@ function SeveritySection({
               ? "✓ Ready"
               : explanation.status === "failed"
               ? "✗ Failed"
+              : explanation.status === "loading"
+              ? "Loading"
               : explanation.status === "not_started"
               ? "Not generated"
               : "⟳ Generating…"}
@@ -786,6 +788,16 @@ function ExplanationPanel({
         <p className="text-xs text-neutral-600">
           Select a specific upload to see AI explanations
         </p>
+      </div>
+    );
+  }
+
+  // Not known yet, so don't claim there is none or offer to make one
+  if (explanation.status === "loading") {
+    return (
+      <div className="flex flex-col items-center justify-center h-full gap-3 py-12 text-center">
+        <Loader2 className={`w-6 h-6 animate-spin ${s.color} opacity-60`} />
+        <p className="text-sm text-neutral-400">Loading explanation…</p>
       </div>
     );
   }
