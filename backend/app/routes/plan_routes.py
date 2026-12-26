@@ -78,7 +78,7 @@ def _next_reset() -> str:
 # ---------------------------------------------------------------------------
 
 @router.get("/plan", response_model=PlanResponse)
-async def get_user_plan(
+def get_user_plan(
     session: Session = Depends(_get_bulk_session),
     user: Profile = Depends(get_current_user),
 ):
@@ -103,7 +103,7 @@ async def get_user_plan(
 # ---------------------------------------------------------------------------
 
 @router.post("/plan", response_model=PlanUpdateResponse)
-async def update_user_plan(
+def update_user_plan(
     body: PlanUpdateRequest,
     session: Session = Depends(_get_bulk_session),
     user: Profile = Depends(get_current_user),

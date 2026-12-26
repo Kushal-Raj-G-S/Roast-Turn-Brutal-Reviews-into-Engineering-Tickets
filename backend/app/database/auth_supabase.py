@@ -14,12 +14,15 @@ from app.models.models_supabase import Profile
 security = HTTPBearer()
 
 
-async def get_current_user(
+def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: Session = Depends(get_db)
 ) -> Profile:
     """
     Verify Supabase JWT token and return current user profile.
+
+    Not async: the token check and the query both block, and on the event loop
+    they stop every other request meanwhile.
     
     Usage:
         @app.get("/protected")
@@ -56,7 +59,12 @@ async def get_current_user(
             db.add(profile)
             db.commit()
             db.refresh(profile)
-        
+
+        # End the transaction so this request doesn't sit on a connection while
+        # its endpoint takes a second one. With 16 of them waiting on each other
+        # the whole backend froze.
+        db.expire_on_commit = False
+        db.commit()
         return profile
         
     except Exception as e:
@@ -67,7 +75,7 @@ async def get_current_user(
         )
 
 
-async def get_optional_user(
+def get_optional_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(HTTPBearer(auto_error=False)),
     db: Session = Depends(get_db)
 ) -> Optional[Profile]:
@@ -86,6 +94,6 @@ async def get_optional_user(
         return None
     
     try:
-        return await get_current_user(credentials, db)
+        return get_current_user(credentials, db)
     except HTTPException:
         return None

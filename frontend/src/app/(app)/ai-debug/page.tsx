@@ -477,22 +477,20 @@ function SeveritySection({
   const [explanation, setExplanation] = useState<CategoryExplanation>({
     status: "loading",
   });
-  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Lets a clicked citation in the explanation text scroll its real cluster
   // into view on the left, not just expand it off-screen.
   const clusterRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   // Poll explanation when in explanation mode + have uploadId
   useEffect(() => {
-    if (!uploadId || viewMode !== "explanation") {
-      if (pollRef.current) {
-        clearInterval(pollRef.current);
-        pollRef.current = null;
-      }
-      return;
-    }
+    if (!uploadId || viewMode !== "explanation") return;
 
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // Ask again only once the last answer is in, and only while something is
+    // being made. On a fixed timer, slow answers piled up until the backend froze.
     const poll = async () => {
+      let waiting = true;
       try {
         const {
           data: { session },
@@ -505,23 +503,20 @@ function SeveritySection({
             },
           }
         );
-        if (!res.ok) return;
-        const data = await res.json();
-        setExplanation({ status: data.status, explanation: data.explanation });
-        // Stop polling once terminal state
-        if (data.status === "done" || data.status === "failed") {
-          if (pollRef.current) {
-            clearInterval(pollRef.current);
-            pollRef.current = null;
-          }
+        if (res.ok) {
+          const data = await res.json();
+          if (stopped) return;
+          setExplanation({ status: data.status, explanation: data.explanation });
+          waiting = data.status === "pending" || data.status === "generating";
         }
       } catch {}
+      if (!stopped && waiting) timer = setTimeout(poll, 5000);
     };
 
-    poll(); // immediate first fetch
-    pollRef.current = setInterval(poll, 5000);
+    poll();
     return () => {
-      if (pollRef.current) clearInterval(pollRef.current);
+      stopped = true;
+      clearTimeout(timer);
     };
   }, [uploadId, viewMode, severity, generation]);
 

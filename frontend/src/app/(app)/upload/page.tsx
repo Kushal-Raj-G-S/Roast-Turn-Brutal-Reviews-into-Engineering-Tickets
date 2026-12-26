@@ -185,7 +185,10 @@ export default function UploadPage() {
     let consecutiveFailures = 0;
     const MAX_CONSECUTIVE_FAILURES = 10; // ~20s of failures before giving up
 
+    let asking = false; // one request at a time, however slow the answer
     const pollProgress = async () => {
+      if (asking) return;
+      asking = true;
       try {
         // Long jobs (200k+ reviews) can outlive the access token's 1hr
         // lifetime — refresh it before every poll so the token used here
@@ -231,6 +234,8 @@ export default function UploadPage() {
             "The upload is still processing in the background — reload this page to resume tracking it."
           );
         }
+      } finally {
+        asking = false;
       }
     };
 

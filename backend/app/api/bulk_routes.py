@@ -355,7 +355,7 @@ async def bulk_upload(
 
 
 @router.get("/uploads/{upload_id}/progress", response_model=UploadStatusResponse)
-async def get_upload_status(
+def get_upload_status(
     upload_id: int,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user)
@@ -390,7 +390,7 @@ async def get_upload_status(
 
 
 @router.get("/uploads", response_model=UploadListResponse)
-async def list_uploads(
+def list_uploads(
     limit: int = 10,
     offset: int = 0,
     session: Session = Depends(get_db_session),
@@ -438,7 +438,7 @@ async def list_uploads(
 
 
 @router.get("/uploads/{upload_id}/clusters", response_model=list[ClusterResponse])
-async def get_upload_clusters(
+def get_upload_clusters(
     upload_id: int,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user)
@@ -526,7 +526,7 @@ class TriageQueueResponse(BaseModel):
 
 
 @router.get("/uploads/{upload_id}/triage-queue", response_model=TriageQueueResponse)
-async def get_triage_queue(
+def get_triage_queue(
     upload_id: int,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -649,7 +649,7 @@ class CrossPlatformMatchesResponse(BaseModel):
 
 
 @router.get("/uploads/{upload_id}/cross-platform-matches", response_model=CrossPlatformMatchesResponse)
-async def get_cross_platform_matches(
+def get_cross_platform_matches(
     upload_id: int,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -723,7 +723,7 @@ class SeverityExplanationResponse(BaseModel):
 
 
 @router.get("/uploads/{upload_id}/severity-explanations/{severity}", response_model=SeverityExplanationResponse)
-async def get_severity_explanation(
+def get_severity_explanation(
     upload_id: int,
     severity: str,
     session: Session = Depends(get_db_session),
@@ -784,7 +784,7 @@ class GenerateExplanationsResponse(BaseModel):
     response_model=GenerateExplanationsResponse,
     status_code=202,
 )
-async def generate_severity_explanations(
+def generate_severity_explanations(
     upload_id: int,
     background_tasks: BackgroundTasks,
     session: Session = Depends(get_db_session),
@@ -971,7 +971,7 @@ async def playground_run(
 
 
 @router.get("/clusters/{cluster_id}", response_model=ClusterDetailResponse)
-async def get_cluster_details(
+def get_cluster_details(
     cluster_id: int,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -1047,7 +1047,7 @@ class ClusterStatusResponse(BaseModel):
 
 
 @router.patch("/clusters/{cluster_id}/status", response_model=ClusterStatusResponse)
-async def update_cluster_status(
+def update_cluster_status(
     cluster_id: int,
     body: ClusterStatusUpdate,
     session: Session = Depends(get_db_session),
@@ -1096,7 +1096,7 @@ async def update_cluster_status(
 
 
 @router.get("/health/db", response_model=dict)
-async def health_check_db():
+def health_check_db():
     """
     Check database connection pool health for monitoring and diagnostics.
     
@@ -1142,7 +1142,7 @@ class AlertSettingsUpdate(BaseModel):
 
 
 @router.get("/settings/alerts", response_model=AlertSettingsResponse)
-async def get_alert_settings(user: Profile = Depends(get_current_user)):
+def get_alert_settings(user: Profile = Depends(get_current_user)):
     return AlertSettingsResponse(
         alert_webhook_url=user.alert_webhook_url,
         alerts_enabled=bool(user.alerts_enabled) if user.alerts_enabled is not None else True,
@@ -1152,7 +1152,7 @@ async def get_alert_settings(user: Profile = Depends(get_current_user)):
 
 
 @router.put("/settings/alerts", response_model=AlertSettingsResponse)
-async def update_alert_settings(
+def update_alert_settings(
     body: AlertSettingsUpdate,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -1267,7 +1267,7 @@ class PushSubscriptionBody(BaseModel):
 
 
 @router.post("/push/subscribe")
-async def subscribe_push(
+def subscribe_push(
     body: PushSubscriptionBody,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -1299,7 +1299,7 @@ class PushUnsubscribeBody(BaseModel):
 
 
 @router.post("/push/unsubscribe")
-async def unsubscribe_push(
+def unsubscribe_push(
     body: PushUnsubscribeBody,
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
@@ -1317,7 +1317,7 @@ async def unsubscribe_push(
 
 
 @router.get("/push/status")
-async def push_status(
+def push_status(
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
 ):
@@ -1330,7 +1330,7 @@ async def push_status(
 
 
 @router.post("/push/test")
-async def test_push(
+def test_push(
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
 ):
@@ -1390,7 +1390,7 @@ class SessionInfo(BaseModel):
 
 
 @router.get("/account/sessions", response_model=list[SessionInfo])
-async def list_active_sessions(
+def list_active_sessions(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     user: Profile = Depends(get_current_user),
 ):
@@ -1432,7 +1432,7 @@ async def list_active_sessions(
 
 
 @router.get("/account/export")
-async def export_account_data(
+def export_account_data(
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
 ):
@@ -1496,7 +1496,7 @@ async def export_account_data(
 
 
 @router.delete("/account")
-async def delete_account(
+def delete_account(
     session: Session = Depends(get_db_session),
     user: Profile = Depends(get_current_user),
 ):

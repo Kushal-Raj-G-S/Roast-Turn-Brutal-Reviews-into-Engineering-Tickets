@@ -25,17 +25,20 @@ DATABASE_URL = _RAW_DATABASE_URL.replace(":5432/", ":6543/")
 ASYNC_DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://") if DATABASE_URL.startswith("postgresql://") else DATABASE_URL
 
 # Create SQLAlchemy engine (sync)
-# pool_size=10 + max_overflow=20 = max 30 connections from this engine.
-# Supabase free tier Transaction mode allows ~100 concurrent connections.
+# At most 5 connections here (sign-in checks) and 8 in bulk_models.get_engine.
+# The Supabase pooler runs about 16 transactions at a time, whatever the number
+# of clients: with 30 + 30, 16 open ones left the rest waiting forever, where our
+# own pools give up after pool_timeout.
 engine = create_engine(
     DATABASE_URL,
     echo=False,
     pool_pre_ping=True,
-    pool_size=10,        # Base pool for steady-state load
-    max_overflow=20,     # Additional connections for burst traffic
+    pool_size=4,
+    max_overflow=1,
     pool_recycle=300,
     pool_timeout=10,     # Reduced from 30 to fail faster and avoid hanging connections
     connect_args={
+        "connect_timeout": 10,
         "keepalives": 1,
         "keepalives_idle": 30,
         "keepalives_interval": 10,

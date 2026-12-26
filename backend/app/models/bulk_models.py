@@ -199,10 +199,11 @@ def get_engine(database_url: str):
         database_url,
         echo=False,
         pool_pre_ping=True,
-        pool_size=10,      # Base pool for steady-state load
-        max_overflow=20,   # Additional connections for burst traffic
+        pool_size=5,       # Kept under the pooler's limit, see database.py
+        max_overflow=3,
         pool_recycle=300,
         pool_timeout=10,   # Reduced from 30 to fail faster and avoid hanging connections
+        connect_args={"connect_timeout": 10},
     )
     return engine
 
