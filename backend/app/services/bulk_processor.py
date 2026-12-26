@@ -521,6 +521,7 @@ class BulkProcessor:
         _m_high = _content.str.contains(self._HIGH_PAT, regex=True).to_numpy()
         _m_med = _content.str.contains(self._MED_PAT, regex=True).to_numpy()
         _m_ch = _m_crit | _m_high
+        _length = _content.str.len().to_numpy()
 
         # Analyze all clusters and calculate priority scores
         cluster_metadata = []
@@ -535,9 +536,10 @@ class BulkProcessor:
             cohesion = float(sims.mean())                      # cluster tightness 0..1
 
             # Representative = medoid (closest to centroid), not an arbitrary
-            # first row — gives a title/severity that reflects the cluster.
+            # first row — gives a severity that reflects the cluster.
             rep_pos = int(pos[int(np.argmax(sims))])
             rep_content = df.iloc[rep_pos]["content"]
+            title_content = df.iloc[self._title_review(pos, norm_emb, ratings_all, _length, refs)]["content"]
 
             cl_valid = ratings_all[pos][ratings_all[pos] > 0]
             avg_rating = float(cl_valid.mean()) if cl_valid.size else 0.0
@@ -571,10 +573,18 @@ class BulkProcessor:
                 'review_count': len(review_positions),
                 'rep_pos': rep_pos,
                 'rep_content': rep_content,
+                'title_content': title_content,
                 'review_positions': review_positions,
                 'avg_rating': avg_rating,
                 'cohesion': cohesion,
+                'issue_specificity': issue_specificity,
             })
+
+        # "good", "nice" and plain praise are not issues: don't count or list them
+        issues = [m for m in cluster_metadata if not self._is_not_an_issue(m)]
+        if issues and len(issues) < len(cluster_metadata):
+            logger.info(f"{log_prefix} Left out {len(cluster_metadata) - len(issues)} group(s) of praise or empty comments")
+            cluster_metadata = issues
 
         # TRUE severity totals across EVERY cluster, taken before the top-N cap
         # below. Persisting only the top 5 per band made the Severity
@@ -599,7 +609,7 @@ class BulkProcessor:
         # Persist only selected clusters (no review_id needed!)
         for meta in selected_clusters:
             cluster_uuid = str(uuid4())
-            title = self._generate_title(meta['rep_content'], meta['severity'])
+            title = self._generate_title(meta['title_content'], meta['severity'])
             
             # Get sample reviews (up to 20) for this cluster
             review_positions = meta['review_positions'][:20]  # Limit to 20
@@ -679,10 +689,55 @@ class BulkProcessor:
             self._ref_centroids_cache = None
         return self._ref_centroids_cache
 
+    # Shorter than this says little on its own ("good", "very bad app")
+    _MIN_TITLE_CHARS = 15
+    _MAX_TITLE_CHARS = 80
+
+    def _title_review(self, pos, norm_emb, ratings, lengths, refs) -> int:
+        """
+        Position of the review a cluster is named after.
+
+        Groups mix happy and unhappy users. The most central review of a group
+        that was 64% complaints read "Snapchat is very amazing app", so choose
+        among the 1-3 star reviews and lean towards ones describing a problem.
+        """
+        unhappy = pos[(ratings[pos] > 0) & (ratings[pos] <= 3)]
+        if len(unhappy) >= max(3, 0.1 * len(pos)):
+            pos = unhappy
+        vecs = norm_emb[pos]
+        score = vecs @ (vecs.mean(axis=0) / (np.linalg.norm(vecs.mean(axis=0)) or 1.0))
+        if refs is not None:
+            score = score + 0.5 * (vecs @ refs[0] - vecs @ refs[1])
+        score = np.where(lengths[pos] < self._MIN_TITLE_CHARS, score - 1.0, score)
+        return int(pos[int(np.argmax(score))])
+
+    @staticmethod
+    def _is_not_an_issue(meta: dict) -> bool:
+        """
+        Comments with no content at any rating ("good", "very bad"), happy
+        reviews that don't lean towards a problem or a request, and groups whose
+        most problem-like review is still only praise ("this app is so good"
+        sent with one star).
+        """
+        specificity = meta['issue_specificity']
+        if specificity <= -0.3 or (meta['avg_rating'] >= 3.9 and specificity < 0):
+            return True
+        title = meta['title_content'].lower()
+        return (
+            len(title) < 40
+            and any(p in title for p in config.POSITIVE_PATTERNS)
+            and not any(k in title for k in config.NEGATIVE_KEYWORDS)
+        )
+
     # Keyword groups, matched as substrings (same semantics the representative-
     # review check always used). Compiled once; applied to EVERY review in a
     # cluster, not just its medoid.
-    _CRIT_PAT = r"crash|not working|broken|unusable"
+    # The last two are "won't open" and its Hindi equivalents ("open nahi ho raha",
+    # "nahi chal raha"), which many Play Store reviews are written in.
+    _CRIT_PAT = (
+        r"crash|not working|broken|unusable|not respond"
+        r"|(?:not|n't|cannot|cant|wont) open|open na?hi|na?hi (?:chal|khul)|kaam na?hi"
+    )
     _HIGH_PAT = r"bug|error|issue|problem|glitch"
     _MED_PAT = r"slow|lag|annoying|confusing"
 
@@ -728,7 +783,7 @@ class BulkProcessor:
         """
         text_lower = text.lower()
 
-        if any(kw in text_lower for kw in ["crash", "crashes", "not working", "broken", "unusable"]):
+        if re.search(self._CRIT_PAT, text_lower):
             kw_sev = "critical"
         elif any(kw in text_lower for kw in ["bug", "error", "issue", "problem", "glitch"]):
             kw_sev = "high"
@@ -846,13 +901,18 @@ class BulkProcessor:
             return f"[{severity.upper()}] App crashes"
         elif "login" in text_lower:
             return f"[{severity.upper()}] Login issues"
-        elif "slow" in text_lower or "lag" in text_lower:
+        elif re.search(r"\bslow|\blag", text_lower):
             return f"[{severity.upper()}] Performance issues"
         elif "subscription" in text_lower or "payment" in text_lower:
             return f"[{severity.upper()}] Payment/subscription issues"
         else:
             # Generic title
-            return f"[{severity.upper()}] Issue: {text[:50]}..."
+            text = " ".join(text.split())
+            if len(text) > self._MAX_TITLE_CHARS:
+                cut = text[:self._MAX_TITLE_CHARS]
+                # Back to a whole word, except in languages written without spaces
+                text = (cut.rsplit(" ", 1)[0] if " " in cut else cut) + "..."
+            return f"[{severity.upper()}] Issue: {text}"
     
     def _extract_version(self, text: str) -> Optional[str]:
         """Extract version from text (e.g., 'v2.4', 'version 3.1')."""

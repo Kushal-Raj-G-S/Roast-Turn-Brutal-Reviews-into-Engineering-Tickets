@@ -5,13 +5,14 @@ way through. If the model's output doesn't fit the schema, Instructor
 automatically retries with the validation error fed back to the model.
 """
 
+import json
 import logging
 import os
-from typing import Optional
+from typing import Any, Optional
 
 import instructor
 from openai import AsyncOpenAI
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.services.llm_models import call_with_fallback, request_options
 
@@ -49,6 +50,21 @@ class StructuredRCA(BaseModel):
     prevention: str = Field(description="Tests or monitoring that would have caught this earlier")
     notes: str = Field(default="", description="Uncertainties or additional data needed")
     confidence: float = Field(ge=0.0, le=1.0, description="Model's own confidence in this analysis, 0-1")
+
+    @field_validator("hypothesis", "affected_surface", "reproduction_steps", "diagnostic_checklist", mode="before")
+    @classmethod
+    def _decode_json_text(cls, value: Any) -> Any:
+        """
+        nemotron-lightning, the first fallback model, sends nested objects and
+        lists as JSON text instead of JSON. Rejecting that made every analysis
+        fail whenever the primary model was busy.
+        """
+        if isinstance(value, str) and value.strip()[:1] in ("{", "["):
+            try:
+                return json.loads(value)
+            except ValueError:
+                return value
+        return value
 
 
 _client: Optional[object] = None

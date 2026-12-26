@@ -104,6 +104,17 @@ function formatDuration(seconds: number): string {
   return `${minutes}m ${remainingSeconds}s`;
 }
 
+// The backend analyses up to this many critical/high issues per upload
+const MAX_RCA_TARGETS = 5;
+
+function aiAnalysisProgress(clusters: { severity?: string; ai_analyzed?: boolean | null }[]) {
+  const urgent = clusters.filter(c => c.severity === 'critical' || c.severity === 'high');
+  return {
+    total: Math.min(MAX_RCA_TARGETS, urgent.length),
+    done: Math.min(MAX_RCA_TARGETS, urgent.filter(c => c.ai_analyzed).length),
+  };
+}
+
 export default function AnalyticsPage() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -214,18 +225,8 @@ export default function AnalyticsPage() {
   // result and has no reason to expect more — the polling elsewhere on this
   // page updates the data, but silently, easy to miss if you're not staring
   // at the page. This banner makes the "more is coming" state explicit.
-  const aiEnrichmentPending = useMemo(() => {
-    if (!uploadId || aiEnrichmentGaveUp) return false;
-    const clusters = analytics?.clusters;
-    if (!clusters || clusters.length === 0) return false;
-    const eligibleCount = Math.min(
-      5,
-      clusters.filter(c => c.severity === 'critical' || c.severity === 'high').length
-    );
-    if (eligibleCount === 0) return false;
-    const enrichedCount = clusters.filter(c => c.ai_metadata).length;
-    return enrichedCount < eligibleCount;
-  }, [uploadId, analytics?.clusters, aiEnrichmentGaveUp]);
+  const aiProgress = useMemo(() => aiAnalysisProgress(analytics?.clusters ?? []), [analytics?.clusters]);
+  const aiEnrichmentPending = Boolean(uploadId) && !aiEnrichmentGaveUp && aiProgress.done < aiProgress.total;
 
   // â”€â”€ Velocity Spike Detection â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   // Within an upload, a cluster is "SPIKING" when its review count is
@@ -596,18 +597,17 @@ export default function AnalyticsPage() {
   // well-supported/severity-adjusted badges, the full AgentAnalysisPanel)
   // runs as a SEPARATE background phase afterwards, and only ever targets
   // the top 5 CRITICAL/HIGH clusters (backend: MAX_CLUSTERS_FOR_RCA) — most
-  // of the ~20 persisted clusters never get ai_metadata by design. So we
-  // can't wait for "every cluster has it"; that would poll the full budget
-  // below on almost every upload. Instead wait for however many of the
-  // CRITICAL/HIGH clusters (up to 5) are actually eligible, or give up
-  // after ~1 min — generous for that phase even under NVIDIA rate limits.
+  // of the ~20 persisted clusters never get ai_metadata by design. So wait for
+  // those to be marked ai_analyzed, not for ai_metadata: the backend's simpler
+  // fallback analysis has none, which used to leave the page waiting forever.
+  // Support scores arrive after that, one at a time, and are polled for quietly.
   useEffect(() => {
     if (!uploadId) return;
     setAiEnrichmentGaveUp(false);
     let cancelled = false;
     let pollCount = 0;
-    const MAX_POLLS = 12;
-    const MAX_RCA_TARGETS = 5;
+    const GIVE_UP_AFTER = 24;  // 2 minutes without the analysis
+    const MAX_POLLS = 72;      // 6 minutes, scores included
 
     const poll = async () => {
       if (cancelled) return;
@@ -621,18 +621,15 @@ export default function AnalyticsPage() {
       setAnalytics(prev => (prev ? { ...prev, clusters: clustersData } : prev));
 
       pollCount++;
-      const eligibleCount = Math.min(
-        MAX_RCA_TARGETS,
-        clustersData.filter((c: { severity?: string }) => c.severity === 'critical' || c.severity === 'high').length
+      const { done, total } = aiAnalysisProgress(clustersData);
+      const stillPending = clustersData.length === 0 || done < total;
+      const scoresPending = clustersData.some(
+        (c: { ai_metadata?: object | null }) => c.ai_metadata && !('eval_scores' in c.ai_metadata)
       );
-      const enrichedCount = clustersData.filter((c: { ai_metadata?: unknown }) => c.ai_metadata).length;
-      const stillPending = clustersData.length === 0 || enrichedCount < eligibleCount;
-      if (stillPending && pollCount < MAX_POLLS) {
+      // Say so rather than leave a spinner running; clears if it lands later
+      setAiEnrichmentGaveUp(stillPending && pollCount >= GIVE_UP_AFTER);
+      if ((stillPending || scoresPending) && pollCount < MAX_POLLS) {
         timeoutId = setTimeout(poll, 5000);
-      } else if (stillPending) {
-        // Gave up without ever seeing it land -- tell the user explicitly
-        // rather than leaving a spinner running forever or vanishing silently.
-        setAiEnrichmentGaveUp(true);
       }
     };
 
@@ -1027,7 +1024,7 @@ export default function AnalyticsPage() {
                   <p className="text-xs text-neutral-500 uppercase tracking-wider">Total</p>
                 </div>
               </div>
-              <p className="text-sm text-neutral-400 mb-2">Clusters Created</p>
+              <p className="text-sm text-neutral-400 mb-2">Issues Listed</p>
               <motion.p 
                 className="text-4xl font-black text-white mb-1"
                 initial={{ opacity: 0, scale: 0.5 }}
@@ -1037,7 +1034,7 @@ export default function AnalyticsPage() {
                 {analytics?.clusters?.length || 0}
               </motion.p>
               <div className="flex items-center gap-2 mt-3">
-                <span className="text-xs text-neutral-500">AI-grouped review patterns</span>
+                <span className="text-xs text-neutral-500">Top 5 of each severity, per upload</span>
               </div>
             </div>
           </SpotlightCard>
@@ -1683,18 +1680,18 @@ export default function AnalyticsPage() {
                   <div>
                     <h3 className="text-xl font-bold text-white">Issue Clusters Breakdown</h3>
                     <p className="text-sm text-neutral-400">
-                      {analytics.clusters.length} clusters identified
+                      {analytics.clusters.length} of {user_statistics.total_issues_found} issues listed
                       {uploadId ? ' from this upload' : ` across ${analytics.total_uploads} upload${analytics.total_uploads !== 1 ? 's' : ''}`}
                     </p>
                     {aiEnrichmentPending && (
                       <p className="flex items-center gap-1.5 text-xs text-purple-300 mt-1.5">
                         <Loader2 className="w-3 h-3 animate-spin" />
-                        AI analysis still running for top issues — recurring/well-supported badges and agent details will appear here automatically, no need to refresh
+                        AI is analysing the top issues: {aiProgress.done} of {aiProgress.total} done. This updates by itself.
                       </p>
                     )}
                     {aiEnrichmentGaveUp && (
                       <p className="text-xs text-neutral-500 mt-1.5">
-                        AI analysis is taking longer than usual (API rate limit) — reload the page in a bit to check again
+                        AI analysis is taking longer than usual: {aiProgress.done} of {aiProgress.total} done. The issues below are complete without it.
                       </p>
                     )}
                   </div>

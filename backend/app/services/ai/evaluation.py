@@ -29,6 +29,26 @@ _metrics: dict[str, tuple] = {}
 _embeddings = None
 
 
+def _local_embeddings():
+    """
+    The app's own MiniLM for RAGAS. Its HuggingFaceEmbeddings needs
+    sentence-transformers, which the LITE image leaves out, so nothing was ever
+    scored in production.
+    """
+    from ragas.embeddings.base import BaseRagasEmbedding
+
+    from app.services.bulk_embedding import _st_encode
+
+    class LocalEmbeddings(BaseRagasEmbedding):
+        def embed_text(self, text: str, **kwargs) -> list[float]:
+            return _st_encode([text])[0].tolist()
+
+        async def aembed_text(self, text: str, **kwargs) -> list[float]:
+            return self.embed_text(text)
+
+    return LocalEmbeddings()
+
+
 def _get_metrics(model: str) -> tuple:
     global _embeddings
     if model not in _metrics:
@@ -36,7 +56,6 @@ def _get_metrics(model: str) -> tuple:
         from openai import AsyncOpenAI
         from ragas.llms import InstructorLLM
         from ragas.llms.base import InstructorModelArgs
-        from ragas.embeddings import HuggingFaceEmbeddings
         from ragas.metrics.collections import Faithfulness, AnswerRelevancy
 
         api_key = os.getenv("NVIDIA_API_KEY")
@@ -74,9 +93,7 @@ def _get_metrics(model: str) -> tuple:
             model_args=InstructorModelArgs(max_tokens=8000),
         )
         if _embeddings is None:
-            _embeddings = HuggingFaceEmbeddings(
-                model="sentence-transformers/all-MiniLM-L6-v2", device="cpu"
-            )
+            _embeddings = _local_embeddings()
 
         _metrics[model] = (
             Faithfulness(llm=ragas_llm),

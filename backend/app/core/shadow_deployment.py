@@ -399,6 +399,12 @@ async def trigger_shadow_deployment(upload_id: int, csv_path: str):
                         
                         logger.info(f"✅ Copied {len(v1_clusters)} clusters from v1 (upload {v1_upload_id}) to user upload {upload_id}")
                     
+                    # Before the page can see "completed": it would otherwise offer
+                    # to generate explanations that are about to be made anyway.
+                    from app.services import explanation_cache
+                    for sev in ("critical", "high", "medium", "low"):
+                        explanation_cache.set_status(upload_id, sev, "pending")
+
                     session.commit()
                     logger.info(f"✅ Updated upload {upload_id} status to completed")
 
@@ -435,15 +441,15 @@ async def trigger_shadow_deployment(upload_id: int, csv_path: str):
                     # already executes in a background thread with its own event loop — the loop
                     # would be closed before a fire-and-forget task could complete.
                     try:
-                        from app.services import explanation_cache
                         from app.services.explanation_pregenerate import pregenerate_for_upload
-                        for sev in ("critical", "high", "medium", "low"):
-                            explanation_cache.set_status(upload_id, sev, "pending")
-                        
+
                         logger.info(f"🧠 Triggered severity explanation pre-generation for upload {upload_id}")
                         await pregenerate_for_upload(upload_id, engine)
                     except Exception as eg:
                         logger.warning(f"Pre-generation trigger failed (non-fatal): {eg}")
+                        for sev, entry in explanation_cache.get_all(upload_id).items():
+                            if entry.get("status") in explanation_cache.RUNNING:
+                                explanation_cache.set_status(upload_id, sev, "failed")
 
                 elif upload:
                     # v1 processing failed — mark the upload as failed instead of

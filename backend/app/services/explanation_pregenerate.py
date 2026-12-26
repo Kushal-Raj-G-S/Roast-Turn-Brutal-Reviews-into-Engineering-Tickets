@@ -157,7 +157,8 @@ async def pregenerate_for_upload(upload_id: int, engine, severities: list[str] |
         for sev in severities
     ]
 
-    # gather() will schedule them all concurrently
+    # The per-issue analyses don't use the explanations, so both run together
+    rca = asyncio.create_task(pregenerate_rca_for_clusters(upload_id, engine))
     results = await asyncio.gather(*coroutines, return_exceptions=True)
 
     # Log any exceptions
@@ -167,9 +168,8 @@ async def pregenerate_for_upload(upload_id: int, engine, severities: list[str] |
 
     logger.info(f"[pregenerate] ✅ {len(severities)} severities completed for upload {upload_id}")
 
-    # Also trigger per-cluster structured RCA for critical/high clusters
     try:
-        await pregenerate_rca_for_clusters(upload_id, engine)
+        await rca
     except Exception as rca_err:
         logger.warning(f"[pregenerate] Per-cluster RCA trigger failed (non-fatal): {rca_err}")
 
@@ -419,7 +419,8 @@ def _build_ai_metadata(agent_result: dict) -> dict:
             {"cluster_id": s.cluster_id, "title": s.title, "severity": s.severity, "status": s.status}
             for s in similar
         ],
-        "eval_scores": agent_result.get("eval_scores"),
+        # Absent until scoring has run; None if it ran and failed
+        **({"eval_scores": agent_result["eval_scores"]} if "eval_scores" in agent_result else {}),
         "trace_id": agent_result.get("trace_id"),
         "agent_steps": ["investigate", "retrieve_similar", "hypothesize", "critique", "finalize"],
     }
@@ -430,13 +431,15 @@ async def _generate_rca_for_one_cluster(
     app_name: str,
     llm: LLMService,
     engine,
-) -> None:
+) -> dict | None:
     """
     Generate and persist an RCA for a single cluster via the agentic pipeline
-    (LangGraph + hybrid-search precedent retrieval + structured output +
-    RAGAS evaluation). Falls back to the plain single-shot prompt if the
-    agent pipeline fails for any reason -- RCA generation should never go
-    fully silent just because one of the newer AI components hiccups.
+    (LangGraph + hybrid-search precedent retrieval + structured output).
+    Falls back to the plain single-shot prompt if the agent pipeline fails for
+    any reason -- RCA generation should never go fully silent just because one
+    of the newer AI components hiccups.
+
+    Returns the agent's result for _score_rca, or None if the fallback was used.
     """
     try:
         with Session(engine) as session:
@@ -451,11 +454,10 @@ async def _generate_rca_for_one_cluster(
         )
 
         hypothesis_text = steps_text = fix_text = None
-        ai_metadata = None
+        ai_metadata = scorable = None
 
         try:
             from app.services.ai.rca_agent import run_rca_agent
-            from app.services.ai.evaluation import evaluate_rca
 
             agent_result = await run_rca_agent(
                 cluster_id=cluster.id,
@@ -468,16 +470,9 @@ async def _generate_rca_for_one_cluster(
             )
 
             if agent_result.get("final_rca") is not None:
-                review_contexts = [
-                    r.get("content", "") for r in (cluster.sample_reviews or []) if r.get("content")
-                ]
-                agent_result["eval_scores"] = await evaluate_rca(
-                    issue_title=_clean_title(cluster.title),
-                    hypothesis_text=agent_result["final_rca"].hypothesis.explanation,
-                    review_contexts=review_contexts,
-                )
                 hypothesis_text, steps_text, fix_text = _format_structured_rca(agent_result)
                 ai_metadata = _build_ai_metadata(agent_result)
+                scorable = agent_result
                 logger.info(
                     f"[rca] Agent pipeline succeeded for cluster {cluster_id} "
                     f"(trace {agent_result['trace_id']}, {len(agent_result['similar_issues'])} precedents)"
@@ -516,8 +511,38 @@ async def _generate_rca_for_one_cluster(
         except Exception as index_err:
             logger.warning(f"[rca] Vector store indexing failed for cluster {cluster_id} (non-fatal): {index_err}")
 
+        return scorable
+
     except Exception as e:
         logger.error(f"[rca] Failed for cluster {cluster_id}: {e}")
+        return None
+
+
+async def _score_rca(cluster_id: int, agent_result: dict, engine) -> None:
+    """Score a saved RCA against its reviews with RAGAS and add the scores to it."""
+    from app.services.ai.evaluation import evaluate_rca
+
+    with Session(engine) as session:
+        cluster = session.get(Cluster, cluster_id)
+        if not cluster:
+            return
+        title = _clean_title(cluster.title)
+        reviews = [r["content"] for r in (cluster.sample_reviews or []) if r.get("content")]
+
+    scores = await evaluate_rca(
+        issue_title=title,
+        hypothesis_text=agent_result["final_rca"].hypothesis.explanation,
+        review_contexts=reviews,
+    )
+    agent_result = {**agent_result, "eval_scores": scores}
+
+    with Session(engine) as session:
+        cluster = session.get(Cluster, cluster_id)
+        if cluster:
+            cluster.rca_hypothesis = _format_structured_rca(agent_result)[0]
+            cluster.ai_metadata = _build_ai_metadata(agent_result)
+            session.add(cluster)
+            session.commit()
 
 
 async def pregenerate_rca_for_clusters(upload_id: int, engine) -> None:
@@ -528,6 +553,9 @@ async def pregenerate_rca_for_clusters(upload_id: int, engine) -> None:
     * Skips clusters that already have rca_hypothesis set.
     * Runs up to MAX_CLUSTERS_FOR_RCA calls in parallel via asyncio.gather.
     * Stores each result in cluster.rca_hypothesis + marks ai_analyzed = True.
+    * Then scores them one at a time. A score takes several LLM calls, so doing
+      it first would hold back finished results, and doing all of them together
+      would exceed NVIDIA's request limit.
     """
     logger.info(f"[rca] Starting per-cluster RCA for upload {upload_id}")
 
@@ -574,3 +602,10 @@ async def pregenerate_rca_for_clusters(upload_id: int, engine) -> None:
             logger.error(f"[rca] Cluster {targets[i].id} RCA failed: {result}")
 
     logger.info(f"[rca] ✅ Per-cluster RCA complete for upload {upload_id}")
+
+    for cluster, result in zip(targets, results):
+        if isinstance(result, dict):
+            try:
+                await _score_rca(cluster.id, result, engine)
+            except Exception as e:
+                logger.warning(f"[rca] Scoring failed for cluster {cluster.id} (non-fatal): {e}")
