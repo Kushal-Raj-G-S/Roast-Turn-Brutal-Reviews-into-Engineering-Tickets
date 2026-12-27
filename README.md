@@ -2,7 +2,7 @@
 
   **Turn app store reviews into engineering tickets — automatically.**
 
-  Roast ingests raw user reviews, clusters them by semantic similarity, runs an **agentic LLM pipeline** for Root Cause Analysis (with retrieval over past resolved issues and automated quality scoring), and exports structured tickets straight to GitHub Issues or Linear. Built for mobile teams who are drowning in feedback but starved for signal.
+  Roast ingests raw user reviews, clusters them by semantic similarity, runs an **agentic LLM pipeline** for Root Cause Analysis (with retrieval over past issues and automated quality scoring), and exports structured tickets straight to GitHub Issues or Linear. Built for mobile teams who are drowning in feedback but starved for signal.
 
   **Live at → [www.roast.systems](https://www.roast.systems)**
 
@@ -31,25 +31,25 @@
     - **Tier 1 (Local ONNX int8)** — Default CPU path using pre-quantized `all-MiniLM-L6-v2` (`onnx/model_quint8_avx2.onnx`) with PyTorch fallback.
     - **Tier 2 (HF Inference API)** — Opt-in hosted MiniLM inference (`EMBEDDING_BACKEND=hf_api`).
     - **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback ensuring zero multi-process vocabulary contamination.
-  - **Noise filtering** — strips generic praise ("great app!"), reviews under 25 chars, and spam patterns before analysis
-  - **Scale-adaptive indexing** — FAISS `IndexFlatIP` (exact) for smaller uploads, automatically switches to `IndexHNSWFlat` (approximate nearest-neighbor) above 100k reviews so very large uploads don't stall on O(n²) similarity search
+  - **Noise filtering** — drops 4–5 star reviews that are only generic praise ("great app!") or under 25 characters. Every 1–3 star review and anything with a complaint word is kept
+  - **Scale-adaptive clustering** — FAISS K-means on normalized embeddings, with about one cluster per 150 reviews (at most 400), so very large uploads don't stall on O(n²) similarity search
   - **Severity scoring** — every cluster gets automatically classified as `CRITICAL / HIGH / MEDIUM / LOW`
   - **Fix verification loop** — when a cluster you marked `resolved` resurfaces in a later upload, Roast flags it as **"fix didn't hold."** Matches on both keyword overlap *and* semantic similarity (e.g., "App crashes on login" vs "App freezes when signing in" scores 0.00 on keyword overlap but **0.71 semantically**). Each flag carries a confidence % and which signal caught it
-  - **Velocity spike detection** — alerts when a cluster grows 1.5σ above baseline with ≥ 15 reviews in the window
-  - **Adversarial detection** — identifies coordinated spam campaigns, duplicate bot reviews, and template injection attacks
+  - **Spike badge** — the analytics page marks a cluster as **SPIKING** when its review count is at least 1.5σ above the average cluster in the same upload, with ≥ 15 reviews
+  - **Adversarial checks (experimental, off by default)** — the shadow-run monitor flags files with > 5% exact duplicate reviews, or where most reviews are only a few characters long
 
   ### 🧠 Agentic Root Cause Analysis (RCA)
   Every CRITICAL and HIGH cluster is analyzed by a **multi-step LangGraph agent**, not a single LLM call:
 
   1. **Investigate** — reads the cluster's sample reviews
-  2. **Retrieve similar** — hybrid search (dense vector + BM25 keyword, fused with Reciprocal Rank Fusion, reranked with a cross-encoder) over every previously-resolved cluster, to check "have we seen this before?"
+  2. **Retrieve similar** — hybrid search (dense vector + BM25 keyword, fused with Reciprocal Rank Fusion, reranked with a cross-encoder) over previously analyzed clusters, to check "have we seen this before?" The reranker needs the full Docker image. In the lighter `LITE=1` build, which the live site uses, the agent continues without past matches
   3. **Hypothesize** — drafts a root-cause hypothesis, explicitly flagging if it looks like a regression of a past issue
   4. **Critique** — a second LLM pass adversarially checks the draft against the evidence: what's unsupported, what alternative was overlooked
   5. **Finalize** — produces a schema-validated structured result (via function-calling, not free-text parsing): hypothesis, likelihood, affected surface, reproduction steps, diagnostic checklist, suggested fix, prevention notes, confidence score
 
   Then **RAGAS evaluation** scores the final hypothesis for **Faithfulness** and **Answer Relevancy** against the actual review text — so you can see whether an explanation is well-supported by evidence or speculative, not just take the model's word for it. Every run is traced end-to-end (Langfuse if configured, otherwise a local trace log) with a `trace_id` you can inspect.
 
-  Runs on NVIDIA NIM (`meta/llama-3.1-8b-instruct`) as the single, verified-fast model — with a plain single-shot fallback if the agent pipeline ever fails, so RCA generation never goes fully silent.
+  Runs on NVIDIA NIM with a chain of three models: `nvidia/nemotron-3.5-super-vl-120b-a12b` first, then `nvidia/nemotron-3.5-lightning-30b-a3b`, then `poolside/laguna-xs-2.1`. A model that fails is skipped for a minute, a retired one for an hour. If the agent pipeline itself fails, a plain single-shot prompt takes over.
 
   ### 📊 Analytics Dashboard
   - Full severity distribution (CRITICAL / HIGH / MEDIUM / LOW counts)
@@ -148,9 +148,9 @@
 
   ```
   CSV Upload → Schema Detection → Noise Filter → Dedup → Local Embedding (ONNX)
-      → Scale-Adaptive Clustering (FAISS flat / HNSW) → Severity Classification
+      → Scale-Adaptive Clustering (FAISS K-means) → Severity Classification
       → Shadow Deployment (v1 always; v2 comparison sampled/off by default)
-      → Regression Detection → Spike Detection
+      → Regression Detection → Alerts (new CRITICAL issues, fixes that didn't hold)
       → LangGraph RCA Agent (investigate → retrieve → hypothesize → critique → finalize)
       → RAGAS Quality Scoring → Vector-Store Indexing (for future precedent)
       → Severity Summaries
@@ -158,9 +158,9 @@
   ```
 
   1. **Upload** — any CSV dropped in; schema auto-detected, plan limits checked
-  2. **Filter** — drops reviews ≥ 4 stars with no negative keywords, generics, <25 char reviews, and spam
+  2. **Filter** — drops 4–5 star reviews that are only generic praise or under 25 characters, unless they contain a complaint word
   3. **Dedup + Embed** — exact/normalized text dedup, then local ONNX-quantized MiniLM embeddings (falls back to HF Inference API or TF-IDF+SVD if the local model can't load)
-  4. **Cluster** — cosine similarity via FAISS, exact below 100k reviews, HNSW approximate above it
+  4. **Cluster** — FAISS K-means on normalized embeddings (cosine similarity), about one cluster per 150 reviews, at most 400
   5. **Shadow run** — v1 always runs and is the source of truth; the v2 architecture comparison run is disabled by default (env-gated) since it doubles processing time and has consistently validated as equivalent — flip it back on with `SHADOW_V2_ENABLED` when re-validating an architecture change
   6. **RCA agent** — for each CRITICAL/HIGH cluster: retrieve similar past issues, hypothesize, self-critique, finalize a structured result, score it with RAGAS, index it back into the vector store as future precedent
   7. **Export** — any of 5 formats, any cluster, instantly
