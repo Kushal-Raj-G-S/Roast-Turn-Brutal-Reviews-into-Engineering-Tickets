@@ -14,12 +14,12 @@ At a user level, the product does the following:
 - Lets users upload review CSV files.
 - Enforces monthly upload and review limits by plan.
 - Processes the file into clusters of similar issues.
-- Filters noise such as generic praise, spam, and very short reviews.
+- Filters noise: 4-5 star reviews that are generic praise or very short.
 - Extracts metadata such as version and device when available.
 - Assigns severities to clusters: critical, high, medium, low.
 - Generates per-severity AI summaries.
 - Generates per-cluster RCA notes for critical and high issues.
-- Runs shadow deployment and drift monitoring for validation.
+- Runs shadow validation (the v2 comparison and its file checks are off by default).
 - Displays dashboard, analytics, clusters, upload history, and AI debug views.
 - Exports structured data to CSV and PDF, and supports issue-oriented workflows.
 
@@ -58,7 +58,7 @@ At a user level, the product does the following:
 - **Tier 2 (HF Inference API)** & **Tier 3 (sklearn TF-IDF + SVD)**: Per-batch fitted fallback
 - **NVIDIA NIM OpenAI-compatible API**: RCA generation, Instructor function-calling, and AI Debug Center Playground
 - **LangGraph 5-Node Agent**: Multi-step investigation, hybrid Qdrant + BM25 retrieval (RRF + Cross-Encoder reranking), self-critique, and RAGAS evaluation
-- **Scale-Adaptive FAISS Indexing**: `IndexFlatIP` (exact) below 100k reviews, `IndexHNSWFlat` above 100k reviews
+- **Scale-Adaptive FAISS Clustering**: K-means on normalized embeddings, about one cluster per 150 reviews, at most 400
 - **Drift Monitoring & Fix Verification**: Keyword + semantic cosine similarity regression detection ("Fix Didn't Hold")
 
 ### Infrastructure & Data Platform
@@ -119,7 +119,7 @@ flowchart TD
   C --> DB[(PostgreSQL / Supabase)]
   C --> S[Shadow Deployment]
   S --> R[Regression Detection]
-  S --> D[Drift Monitor]
+  S -. off by default .-> D[Drift Monitor]
   S --> L[LLM RCA + Severity Summaries]
   L --> NVIDIA[NVIDIA NIM]
   DB --> A[Analytics / Dashboard / Clusters]
@@ -358,13 +358,10 @@ The processor removes reviews that are likely not useful for issue detection.
 
 Noise rules include:
 
-- too short reviews
-- generic praise
-- positive-only comments
-- spam-like content
-- high-star reviews with no negative indicators
+- 4-5 star reviews under 25 characters
+- 4-5 star reviews with generic praise and no complaint word
 
-The code also preserves negative reviews even if they contain otherwise positive wording when negative keywords are present.
+Every 1-3 star review is kept. A review with a complaint word is kept too, whatever its rating and even if it also contains praise.
 
 #### 3. Text Pre-Deduplication & Embedding
 
@@ -378,7 +375,7 @@ The kept reviews are embedded using the multi-tier embedding backend:
 
 #### 4. Scale-Adaptive Clustering & Medoid Selection
 
-- **Scale-Adaptive FAISS**: Uses `IndexFlatIP` (exact brute-force inner product) for uploads $\le 100,000$ reviews, automatically switching to `IndexHNSWFlat` (approximate nearest-neighbor, $M=32$, $efConstruction=40$, $efSearch=64$) above 100k reviews to prevent $O(n^2)$ search stalls.
+- **Scale-Adaptive FAISS K-means**: Normalizes the embeddings and runs `faiss.Kmeans` (25 iterations, fixed seed) with K = reviews / 150, at most 400. This replaced linking reviews by a similarity threshold, which chained most reviews of a large upload into one cluster and needed an $O(n^2)$ search.
 - **Medoid Representative Picking**: Identifies the medoid review (the review vector with highest cosine similarity to the cluster centroid) rather than an arbitrary first review, producing accurate titles and severity tags.
 - **Cluster Cohesion**: Computes mean cosine similarity between member review vectors and the normalized centroid.
 - **Issue Reference Axis**: Projects embeddings against pre-computed issue vs. praise seed centroids (`_issue_reference_centroids`) to measure issue-specificity and down-weight generic praise clusters.
@@ -450,7 +447,7 @@ This service coordinates post-upload AI enrichment for severity summaries and pe
 
 For the top CRITICAL and HIGH clusters (up to 5 per upload), the service invokes a 5-node LangGraph agent ([`rca_agent.py`](backend/app/services/ai/rca_agent.py)):
 1. **`investigate`**: Gathers top sample reviews into an evidence block.
-2. **`retrieve_similar`**: Calls Qdrant embedded on-disk vector store + BM25 keyword search ([`vector_store.py`](backend/app/services/ai/vector_store.py)) using Reciprocal Rank Fusion (RRF, $k=60$) and Cross-Encoder reranking (`ms-marco-MiniLM-L-6-v2`) to retrieve precedent from resolved clusters.
+2. **`retrieve_similar`**: Calls Qdrant embedded on-disk vector store + BM25 keyword search ([`vector_store.py`](backend/app/services/ai/vector_store.py)) using Reciprocal Rank Fusion (RRF, $k=60$) and Cross-Encoder reranking (`ms-marco-MiniLM-L-6-v2`) to retrieve precedent from previously analyzed clusters, resolved or not. The reranker needs the full Docker image; in the `LITE=1` build the search returns nothing and the agent continues without precedent.
 3. **`hypothesize`**: Drafts a root-cause hypothesis, checking for regressions.
 4. **`critique`**: Second adversarial LLM pass evaluating draft against actual evidence.
 5. **`finalize`**: Uses Instructor in function-calling mode ([`structured_rca.py`](backend/app/services/ai/structured_rca.py)) to output a schema-validated `StructuredRCA` (likelihood, scope, affected surfaces, reproduction steps, diagnostic checklist, suggested fix, prevention notes, confidence).
@@ -467,7 +464,7 @@ For the top CRITICAL and HIGH clusters (up to 5 per upload), the service invokes
 ### `backend/app/core/shadow_deployment.py`
 
 Production safety and verification layer:
-- **Env-Gated Comparison**: Runs v1 as source of truth; v2 comparison run is gated via `SHADOW_V2_ENABLED` (default: false) and `SHADOW_V2_SAMPLE_RATE` to save processing time on verified workloads.
+- **Env-Gated Comparison**: Runs v1 as source of truth; v2 comparison run is gated via `SHADOW_V2_ENABLED` (default: false) and `SHADOW_V2_SAMPLE_RATE` to save processing time. In 14 recorded comparisons both versions gave the same cluster count and average severity. That is only a first check: both keep at most 20 clusters, and it does not compare which reviews were grouped together. When v2 is skipped, the stored `match_score` of 1.0 is only a placeholder.
 - **Fix Verification Loop**: Compares new cluster titles against all previously resolved clusters for that user using:
   - Token-level Jaccard word overlap ($\ge 0.40$)
   - Sentence embedding cosine similarity ($\ge 0.62$, catching paraphrases like *"App crashes on login"* vs *"App freezes when signing in"*)
@@ -483,12 +480,12 @@ The drift monitor compares a baseline dataset with a current dataset to detect s
 
 - rating distribution drift
 - review length drift
-- duplicate or coordinated review spam
-- very short spam review floods
+- many exact duplicate reviews (more than 5%)
+- floods of very short reviews (more than half under 10 characters)
 
 It writes JSON reports for drift and adversarial detection.
 
-This is part of the product’s safety and quality assurance strategy.
+It runs only when the v2 shadow run is enabled. That run passes the same file as baseline and current, so it can flag duplicates and short reviews there, but not drift. To check drift, run it with two different files, or use the PSI check in `backend/mlops/drift_check.py`.
 
 ## Data Model
 
@@ -668,7 +665,7 @@ Features:
 - severity distribution
 - recent activity
 - cluster drill-down
-- spike detection logic
+- "SPIKING" badge for clusters at least 1.5σ above the average cluster of the same upload, with 15 or more reviews
 - export to CSV and PDF
 - on-demand cluster detail loading
 - ticket export modal flow
@@ -912,7 +909,7 @@ This project is a review-intelligence SaaS with:
 - bulk ingestion and clustering
 - severity scoring
 - shadow validation
-- drift and regression checks
+- regression checks, with optional drift checks
 - NVIDIA-powered RCA generation
 - analytics and debugging dashboards
 - a polished Next.js frontend with strong product branding

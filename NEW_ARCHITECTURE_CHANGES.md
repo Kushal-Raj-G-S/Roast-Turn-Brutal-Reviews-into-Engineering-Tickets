@@ -2,6 +2,8 @@
 
 This document is a full, technical, no-summarizing account of everything that changed in this codebase versus the previous committed architecture. It exists so anyone (including future-me) can understand *exactly* what moved, why it moved, and what bug or limitation it fixed — not just "AI stuff got better."
 
+> **Read this as a history.** Each section describes the code on the day it was written. Where one of the main points changed again later, an **Update** note says so. For the code as it is today, see [README.md](README.md).
+
 It's organized by subsystem. Each section states the **old behavior**, the **new behavior**, and the **reason** (quoting the actual in-code comments where the reasoning was written down at the time, since those are the most trustworthy record of intent).
 
 ---
@@ -60,6 +62,8 @@ Three independent, unrelated fixes landed in this file:
 **Why:** concrete benchmark numbers are recorded in-line: *"100k → flat 19s vs HNSW 26s; 150k → flat 128s vs HNSW 44s"*, and *"A 226k-review upload was observed stalling on this exact step for many minutes."* Below 100k rows, flat search is actually a bit faster and stays exact, so the threshold keeps small/medium uploads on the exact path.
 **Bug this introduced and then fixed in the same change:** HNSW can return `-1` for unfilled neighbor slots when there are fewer than `k` real neighbors. The union-find clustering loop that consumes these indices previously would treat `-1` as "the last element" via Python's negative-indexing semantics — silently merging unrelated reviews into the wrong cluster. Fixed by guarding every neighbor-index use with `if j >= 0 and dist <= threshold`.
 
+> **Update (2026-09-18):** both index types are gone. Clustering now uses FAISS K-means for every upload size, with about one cluster per 150 reviews and at most 400. Linking reviews by a similarity threshold had chained most reviews of a large upload into one cluster.
+
 ---
 
 ## 3. LLM provider — full rewrite
@@ -82,6 +86,8 @@ Three independent, unrelated fixes landed in this file:
 - **New `_temperature_instruction(effective_temperature)`** — similarly concrete tiers: ≥0.6 exploratory (names at least one unconventional explanation), ≥0.35 moderate speculation allowed, else strict/literal (no speculation beyond the evidence).
 - Both instructions are only appended to the system prompt when the caller explicitly passed a persona or overrode temperature — i.e. **only the Debug Center playground ever sees this text.** Production RCA calls pass neither, so this change is provably invisible to the main product pipeline.
 - `FALLBACK_MESSAGE` promoted from an inline string to an exported module constant, specifically so other new code (`evaluation.py`, section 6) can detect "the call failed and returned the sentinel" vs. "the model actually said this" — this distinction turned out to matter (see section 6.4).
+
+> **Update (2026-12-25):** there is still one provider, but no longer one model. NVIDIA retired `meta/llama-3.1-8b-instruct` (section 16.1) and later its replacement. `llm_models.py` now tries `nvidia/nemotron-3.5-super-vl-120b-a12b`, then `nvidia/nemotron-3.5-lightning-30b-a3b`, then `poolside/laguna-xs-2.1`.
 
 ---
 
@@ -148,7 +154,7 @@ A hybrid-search retrieval-augmented-generation (RAG) stack, built from scratch:
 - **BM25** (`rank_bm25.BM25Okapi`) sparse/keyword search over the same corpus, tokenized with a simple `[a-z0-9]+` regex — catches exact-term matches that pure semantic search can miss (e.g. a specific error code or feature name).
 - **Reciprocal Rank Fusion** (`k=60`, the standard `1/(k+rank+1)` formula) merges the dense and sparse rankings into one combined score, rather than picking one method or the other.
 - **Cross-encoder reranking** (`cross-encoder/ms-marco-MiniLM-L-6-v2`, lazily loaded only when first needed) re-scores the fused top-10 candidates directly against the raw query text for a more precise final top-`k` (agent uses `top_k=3`, UI default is 5).
-- `index_cluster(cluster)` — upserts a cluster's title + keywords embedding plus payload (title, severity, status, keywords, rca_hypothesis, rca_fix, review_count) into Qdrant. Called after every successful RCA (agent or fallback path), so the store grows with every resolved cluster over time.
+- `index_cluster(cluster)` — upserts a cluster's title + keywords embedding plus payload (title, severity, status, keywords, rca_hypothesis, rca_fix, review_count) into Qdrant. Called after every successful RCA (agent or fallback path), so the store grows with every analyzed cluster over time, resolved or not (despite the collection name `resolved_clusters`).
 - `hybrid_search(query, top_k=5, exclude_cluster_id=None)` — returns a ranked list of `SimilarIssue` records. Explicitly designed to degrade gracefully: returns `[]` on an empty or unavailable store, since this is *"a 'have we seen this before' lookup, not a hard dependency"* — retrieval failing should never block RCA generation.
 - **Known, documented scaling limit:** BM25 re-scans the *full corpus* on every call. Fine at current scale (a few thousand resolved clusters at most); the code comments flag this explicitly as something to swap for a persistent BM25 index if the corpus ever grows past that.
 
@@ -183,6 +189,8 @@ v2 (and, consequently, v3) is now **disabled by default**, controlled by two new
 When v2 is skipped, the code synthesizes a trivial `ExecutionMetrics`/`ComparisonResult` (`match_score=1.0`, `differences={"skipped": "v2 disabled -- see SHADOW_V2_ENABLED"}`) so downstream code that expects a comparison result doesn't need special-casing.
 
 **Why:** stated directly in-line — *"v2 doubles total processing time (it re-runs the full embedding + clustering pipeline from scratch), and it's only worth paying that cost while still validating the v2 architecture against v1. Every real upload tested has come back match_score=1.00 — v2 is proven equivalent, so it's disabled by default."* This was a direct fix for the "why does processing take so long" performance investigation — v2 was silently doubling wall-clock time on every upload for a comparison that had already been validated as always-matching.
+
+> **Update (2026-12-27):** "proven equivalent" was too strong. In 14 recorded comparisons both versions gave the same cluster count and average severity. That is only a first check: both keep at most 20 clusters, and it does not compare which reviews were grouped together. The `match_score=1.0` stored for a skipped run is a placeholder, not a result. The v3 drift check also gets the same file as baseline and current, so it cannot report drift.
 
 ### Also in this area
 - `upload.processing_time_seconds` is now recorded (`round(v1_metrics.duration_ms / 1000, 2)`), feeding the frontend's new "Analyzed in Xs" display (section 9.2).
@@ -893,11 +901,11 @@ The user added the DKIM/SPF/DMARC DNS records Resend's dashboard specified for `
 | Concern | Old | New |
 |---|---|---|
 | Embeddings | HF Inference API (network) by default | Multi-tier: Tier-0 Hosted NVIDIA API (nemotron-3.5-embed-1b, key rotation) · Tier-1 Local ONNX int8 MiniLM (AVX2) · Tier-2 HF API · Tier-3 per-batch TF-IDF |
-| Similarity search | Always exact FAISS flat index | Exact below 100k reviews (`IndexFlatIP`), HNSW approximate above (`IndexHNSWFlat`) |
-| LLM provider | A4F → Groq cascading fallback, 9 models, 2 circuit breakers | Verified NVIDIA NIM (`nvidia/nemotron-3-super-120b-a12b`), rate-limited to 35 req/60s |
+| Similarity search | Always exact FAISS flat index | FAISS K-means for every upload size (replaced the flat / HNSW search of section 2c) |
+| LLM provider | A4F → Groq cascading fallback, 9 models, 2 circuit breakers | NVIDIA NIM with a chain of three models (`nvidia/nemotron-3.5-super-vl-120b-a12b` first), rate-limited to 35 req/60s |
 | RCA generation | Single LLM call, free-text markdown | 5-node LangGraph agent: retrieve → hypothesize → critique → finalize (Instructor schema-validated) |
 | RCA quality check | None | RAGAS Faithfulness + Answer Relevancy scoring + plain-English score reasoning |
-| Precedent / memory | None | Hybrid (dense + BM25 + Cross-Encoder reranked) vector store of resolved clusters in Qdrant |
+| Precedent / memory | None | Hybrid (dense + BM25 + Cross-Encoder reranked) vector store of analyzed clusters in Qdrant |
 | Data Platform | Monolithic execution, in-memory queue, Postgres row scans for analytics | Apache Kafka (durable ingest & DLQ) · Apache Airflow (subprocesses, per-stage retry, GCS Parquet staging) · Google BigQuery (columnar OLAP sink) · dbt marts |
 | Observability | None for LLM calls | Langfuse or local JSONL trace log, per-agent-step spans |
 | Shadow v2 comparison | Ran on every upload (doubles processing time) | Disabled by default, env-gated sampling |

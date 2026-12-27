@@ -161,7 +161,7 @@
   2. **Filter** — drops 4–5 star reviews that are only generic praise or under 25 characters, unless they contain a complaint word
   3. **Dedup + Embed** — exact/normalized text dedup, then local ONNX-quantized MiniLM embeddings (falls back to HF Inference API or TF-IDF+SVD if the local model can't load)
   4. **Cluster** — FAISS K-means on normalized embeddings (cosine similarity), about one cluster per 150 reviews, at most 400
-  5. **Shadow run** — v1 always runs and is the source of truth; the v2 architecture comparison run is disabled by default (env-gated) since it doubles processing time and has consistently validated as equivalent — flip it back on with `SHADOW_V2_ENABLED` when re-validating an architecture change
+  5. **Shadow run** — v1 always runs and is the source of truth; the v2 architecture comparison run is disabled by default (env-gated) since it doubles processing time — flip it back on with `SHADOW_V2_ENABLED` when re-validating an architecture change
   6. **RCA agent** — for each CRITICAL/HIGH cluster: retrieve similar past issues, hypothesize, self-critique, finalize a structured result, score it with RAGAS, index it back into the vector store as future precedent
   7. **Export** — any of 5 formats, any cluster, instantly
 
@@ -208,8 +208,8 @@
 
   ## Reliability & Observability
 
-  - **Shadow Deployment** — v1 runs on every upload as the source of truth; the v2 architecture comparison run is env-gated (`SHADOW_V2_ENABLED` / `SHADOW_V2_SAMPLE_RATE`) rather than run on every upload, since it's proven equivalent (match_score consistently 1.00) and doubles processing time
-  - **Drift Monitoring** — v3 subprocess checks for score distribution shifts (>0.5 mean shift) and adversarial patterns (>5% duplicate rate) per upload, when v2/v3 are enabled
+  - **Shadow Deployment** — v1 runs on every upload as the source of truth; the v2 architecture comparison run is env-gated (`SHADOW_V2_ENABLED` / `SHADOW_V2_SAMPLE_RATE`) rather than run on every upload, since it doubles processing time. In 14 recorded comparisons both versions gave the same cluster count and average severity. That is only a first check: both keep at most 20 clusters, and it does not compare which reviews were grouped together. When v2 is skipped, the stored `match_score` of 1.0 is only a placeholder
+  - **Upload checks (experimental)** — when v2 is enabled, `drift_monitor.py` also looks for adversarial patterns (>5% duplicate rate). Its drift check (>0.5 mean score shift) needs two different files; the shadow run passes the same file twice, so it cannot report drift there. Input drift for the served model is measured with PSI (`mlops/drift_check.py` and Prometheus)
   - **Failed uploads no longer get stuck** — a v1 processing failure now marks the upload `failed` with an error message instead of leaving it spinning at "processing" forever
   - **LLM Retry Control** — transient NVIDIA request failures retry with short backoff; a real client-side timeout is enforced (15s) so a hanging/invalid model can't block a request indefinitely; the app returns a safe fallback message if the provider stays unavailable
   - **RCA never goes fully silent** — if the LangGraph agent pipeline fails for any reason, generation falls back to a plain single-shot LLM prompt
